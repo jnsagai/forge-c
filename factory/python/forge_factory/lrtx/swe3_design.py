@@ -2401,8 +2401,33 @@ def bound_amendment_source_aliases(operation, code, draft, issues):
                  for symbol in C_IDENTIFIER.findall(strip_comments(excerpt["text"]))}
     if aliases & delivered:
         return None
+    def exact_guard(selector):
+        name = re.escape(selector)
+        expression = rf"(?:{name}[ \t]*==[ \t]*1|\([ \t]*{name}[ \t]*==[ \t]*1[ \t]*\))"
+        pattern = rf"(?m)^[ \t]*#[ \t]*if[ \t]+{expression}[ \t]*$"
+        return pattern if len(re.findall(pattern, source)) == 1 else None
+
+    def positive_guard(condition, spelling):
+        # A macro can be defined as zero. Only the exact enabled predicate establishes this branch.
+        name = re.escape(spelling)
+        return (C_IDENTIFIER.findall(condition).count(spelling) == 1
+                and not re.search(r"\bor\b|\|\||\bunless\b", condition, re.I)
+                and re.search(rf"(?:^|\b(?:where|if|and)\s+|,\s*){name}\s*"
+                              r"(?:==\s*1|is\s+defined\s+as\s+1)\b(?:$|\s+and\b|,)",
+                              condition) is not None)
+
+    def oracle_guard(spelling):
+        if spelling not in C_IDENTIFIER.findall(row["oracle"]):
+            return True
+        name = re.escape(spelling)
+        return (C_IDENTIFIER.findall(row["oracle"]).count(spelling) == 1
+                and re.match(rf"In a build with {name}\s*(?:==\s*1|is\s+defined\s+as\s+1)\b",
+                             row["oracle"]) is not None)
+
     bindings = {alias: exact for alias, exact in operation_macro_bindings(source, issues).items()
-                if re.fullmatch(r"USE_(?:HAL|LL)_[A-Z0-9_]+_REGISTER_CALLBACKS", exact)}
+                if (re.fullmatch(r"USE_(?:HAL|LL)_[A-Z0-9_]+_REGISTER_CALLBACKS", exact)
+                    and exact_guard(exact) and positive_guard(row["condition"], alias)
+                    and alias not in C_IDENTIFIER.findall(row["response"]) and oracle_guard(alias))}
     if remaining := aliases - bindings.keys():
         names = platform_hook_names(operation)
         if not names:
@@ -2410,10 +2435,8 @@ def bound_amendment_source_aliases(operation, code, draft, issues):
         selector, symbol, alias = names
         if remaining != {alias}:
             return None
-        branch = re.search(
-            rf"(?m)^[ \t]*#if[ \t]*\(?[ \t]*{re.escape(selector)}\s*==\s*1\b[^\n]*\n([^#]*)^[ \t]*#else\b",
-            source,
-        )
+        guard = exact_guard(selector)
+        branch = re.search(guard + r"\n([^#]*)^[ \t]*#else\b", source) if guard else None
         if not branch:
             return None
         assignments = re.findall(
@@ -2426,10 +2449,15 @@ def bound_amendment_source_aliases(operation, code, draft, issues):
         handle, member = assignments[0]
         field = f"{handle}->{member}"
         condition = C_IDENTIFIER.sub(lambda token: bindings.get(token[0], token[0]), row["condition"])
-        if (selector not in C_IDENTIFIER.findall(condition)
-                or not re.search(rf"{re.escape(field)}\s+is\s+NULL\b", condition)
-                or not re.search(rf"\bassign\s+(?:the\s+weak\s+default\s+)?{re.escape(alias)}\s+to\s+{re.escape(field)}\b", row["response"])
-                or not re.search(rf"{re.escape(field)}\s+(?:becomes|is)\s+{re.escape(alias)}\b", row["oracle"])
+        oracle = C_IDENTIFIER.sub(lambda token: bindings.get(token[0], token[0]), row["oracle"])
+        if (not positive_guard(condition, selector)
+                or not re.search(rf"\band\s+{re.escape(field)}\s+is\s+NULL\s*\.?$", condition)
+                or not re.fullmatch(rf"assign\s+(?:the\s+weak\s+default\s+)?{re.escape(alias)}\s+to\s+"
+                                    rf"{re.escape(field)}(?:\s+before\s+invoking\s+it)?\.?", row["response"].strip())
+                or not re.fullmatch(rf"In a build with {re.escape(selector)}\s*==\s*1\s+assert that "
+                                    rf"{re.escape(field)}\s+becomes\s+{re.escape(alias)}"
+                                    rf"(?:\s+and that {re.escape(alias)}\s*\(\s*{re.escape(handle)}\s*\)\s+runs)?\.?",
+                                    oracle.strip())
                 or alias in C_IDENTIFIER.findall(row["condition"])):
             return None
         bindings[alias] = symbol

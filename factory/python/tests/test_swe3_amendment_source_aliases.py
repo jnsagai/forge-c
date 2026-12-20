@@ -23,7 +23,7 @@ def fixture(family, mode="DMA"):
   {callback}(h);
 #endif
 """}
-    row={"form":"complex","condition":f"where initialised, if {guard_alias} is defined and {member} is NULL",
+    row={"form":"complex","condition":f"where initialised, if {guard_alias} == 1 and {member} is NULL",
          "response":f"assign the weak default {hook_alias} to {member} before invoking it",
          "oracle":f"In a build with {guard_alias} == 1 assert that {member} becomes {hook_alias} and that {hook_alias}(h) runs.",
          "authority":"Approved architecture scenario and delivered source.", "requirements":["USWR-1"]}
@@ -42,7 +42,7 @@ def test_native_amendment_reuses_sealed_callback_and_guard_bindings(family,mode)
     assert all(expected["items"][0][field]==draft["items"][0][field] for field in ("authority","requirements","form"))
 
 
-@pytest.mark.parametrize("fault",["wrong_locator","ambiguous_assignment","preinstalled","extra_issue","authority","already_exists","wrong_oracle","wrong_branch"])
+@pytest.mark.parametrize("fault",["wrong_locator","ambiguous_assignment","preinstalled","extra_issue","authority","already_exists","wrong_oracle","wrong_branch","bare_defined","disabled_guard","compound_source_guard","duplicated_guard","disjunctive_condition","negated_member","negated_response","mixed_oracle","negative_oracle_guard"])
 def test_scoped_amendment_never_guesses_or_changes_protected_fields(fault):
     op,code,draft,issues,_=fixture("I2C")
     if fault=="wrong_locator":
@@ -62,4 +62,35 @@ def test_scoped_amendment_never_guesses_or_changes_protected_fields(fault):
         draft["items"][0]["oracle"]="HAL_I2C_MspDeInit was mentioned without a member assignment oracle."
     elif fault=="wrong_branch":
         code["text"]=code["text"].replace("== 1","== 0",1)
+    elif fault=="bare_defined":
+        draft["items"][0]["condition"]=draft["items"][0]["condition"].replace("== 1","is defined")
+    elif fault=="disabled_guard":
+        draft["items"][0]["condition"]=draft["items"][0]["condition"].replace("== 1","== 0")
+    elif fault=="compound_source_guard":
+        code["text"]=code["text"].replace("== 1)","== 1) || OTHER",1)
+    elif fault=="duplicated_guard":
+        code["text"]+=code["text"]
+    elif fault=="disjunctive_condition":
+        draft["items"][0]["condition"]+=" or another case"
+    elif fault=="negated_member":
+        draft["items"][0]["condition"]=draft["items"][0]["condition"].replace("and h->DMA_MspDeInitCallback is NULL","and not (h->DMA_MspDeInitCallback is NULL)")
+    elif fault=="negated_response":
+        draft["items"][0]["response"]="do not "+draft["items"][0]["response"]
+    elif fault=="mixed_oracle":
+        draft["items"][0]["oracle"]+=" Also verify the disabled branch."
+    elif fault=="negative_oracle_guard":
+        draft["items"][0]["oracle"]=draft["items"][0]["oracle"].replace("== 1","== 0")
     assert design.bound_amendment_source_aliases(op,code,draft,issues) is None
+
+
+def test_guard_only_requires_exact_selected_condition():
+    op, code, draft, issues, _ = fixture("ADC")
+    alias = "HAL_ADC_MspDeInit"
+    canonical = "HAL_ADC_DMA_MspDeInit"
+    row = draft["items"][0]
+    for field in ("response", "oracle"):
+        row[field] = row[field].replace(alias, canonical)
+    guard_issue = issues[1:]
+    assert design.bound_amendment_source_aliases(op, code, draft, guard_issue)
+    row["condition"] = row["condition"].replace("== 1", "is defined")
+    assert design.bound_amendment_source_aliases(op, code, draft, guard_issue) is None
