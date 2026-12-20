@@ -221,6 +221,7 @@ def test_step_order_and_one_complete_lifetime(tmp_path):
     assert json.loads((root / "run/lifetimes/1.json").read_bytes())["provider_instance_sha256"] == digest(fake.current)
     assert (root / "run/provider-instances" / f"{digest(fake.current)}.json").is_file()
     assert (root / "pycache/driver-1").is_dir()
+    assert (root / "logs").is_dir()  # B7 host run: `stack._in_ns` appends to ROOT/logs/*.log
 
 
 def test_retired_lifetime_restarts_with_a_quiet_proof(tmp_path):

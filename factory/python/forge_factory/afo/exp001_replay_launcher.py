@@ -241,6 +241,7 @@ def launch(root: Path, code: Path, stage: str, profile: dict, *, prim: Primitive
     prim = prim or Primitives()
     env = environment(root, code, profile)
     (root / "run").mkdir(mode=0o700, exist_ok=True)
+    (root / "logs").mkdir(mode=0o700, exist_ok=True)  # B7: `stack._in_ns` appends to ROOT/logs/*.log
     lock = os.open(root / "run/launcher.lock", os.O_RDWR | os.O_CREAT, 0o600)
     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     before = stack_sha256()
@@ -334,6 +335,7 @@ def probe(root: Path, code: Path, profile: dict, *, prim: Primitives | None = No
         raise Refused("REPLAY_PROFILE_KEYS_INVALID")
     prim = prim or Primitives()
     env = environment(root, code, profile)
+    (root / "logs").mkdir(mode=0o700, exist_ok=True)
     lock = os.open(root / "run/launcher.lock", os.O_RDWR | os.O_CREAT, 0o600)
     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     before = stack_sha256()
@@ -357,7 +359,9 @@ def probe(root: Path, code: Path, profile: dict, *, prim: Primitives | None = No
             import signal
 
             try:
-                os.killpg(outer.pid, signal.SIGTERM)  # `setsid`: the holder's own process group
+                # `setsid`: the holder's own process group. SIGKILL: `unshare --fork` ignores SIGTERM in its parent
+                # (the host run waited 10 s on SIGTERM); the group holds nothing but `sleep infinity`.
+                os.killpg(outer.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
             outer.wait(timeout=10)
