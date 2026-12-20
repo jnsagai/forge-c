@@ -3855,3 +3855,65 @@ reproducers:
   - swe3.inspect_specification
   root_cause: A claimed register result was reviewed against the wrapper call and register description without including the cited helper implementation.
   remedy: Bind the explicitly cited callee when its registers are observed by that oracle and refresh the independent source-behavior criterion with the added evidence.
+- id: RPR-524
+  script: rpr524_swe3_ranged_authority_separator.py
+  sha256: e5e649759c08a08a572a732127f94a564b8ef01e5db15d804e034920fd1abf8a
+  symptom_signature: the factory repeatedly reworks an exact owning authority locator whose identifier lost a separator
+  observed_in: Native SWE.3 scoped recovery qualification, December 2026
+  baseline_revision: 9b808f31c6fb9a804103ee1691466652293fd5e1
+  fix_revision: d70db2c83a3c89a179604a12616c008157c4fe0e
+  error_codes:
+  - SWE3_USPEC_AUTHORITY_UNRESOLVED
+  operations:
+  - swe3.bound_ranged_authority_case
+  root_cause: An exact ranged source reference with a uniquely resolvable owning identifier is left for repeated broad repair
+    when a separator is absent.
+  remedy: Reuse the sealed operation identifier catalog and bind the exact file and full range; reject ambiguous or unrelated
+    candidates.
+- id: RPR-525
+  script: rpr525_amendment_source_alias.py
+  sha256: 0c604aa5ab5554502a3c38cc19379a6f9034c89be7720ab7e54f32536c6603cb
+  symptom_signature: SOURCE_ALIAS_AMENDMENT_ROUTING
+  observed_in: Native SWE.3 scoped recovery qualification, December 2026
+  baseline_revision: 6d36e3c85e585db8cd66669a1b0a692699431ab2
+  fix_revision: 161b7a021abffe9b545a19c19068d80f99768c9c
+  error_codes:
+  - SWE3_VENDOR_IDENTIFIER
+  operations:
+  - swe3.bound_amendment_source_aliases
+  root_cause: A single amendment fails to reuse already established source-backed callback guard and null-member assignment
+    relationships.
+  remedy: Bind only the exact diagnosed aliases to unique delivered guard and member assignment evidence; retain other fields
+    and independent validation.
+- id: RPR-526
+  script: rpr526_nested_amendment_reference_retry.py
+  sha256: 2fd8ae4c33dc1f61a6d6441b1929972df69b4e5c5a792716f6caa5652e410a13
+  symptom_signature: REFERENCE_ONLY_AMENDMENT_RETRY_SCOPE
+  observed_in: Native SWE.3 scoped recovery qualification, December 2026
+  baseline_revision: d70db2c83a3c89a179604a12616c008157c4fe0e
+  fix_revision: e7b5b83b875c0086de57966e7ded0e04813dc96c
+  error_codes:
+  - SWE3_USPEC_AUTHORITY_UNRESOLVED
+  - SWE3_USPEC_ORACLE_REFERENCE
+  operations:
+  - swe3.amendment_reference_retry_fields
+  - swe3.TaskRunner
+  root_cause: A reference-only retry within one amended item receives the entire object schema, allowing unrelated fields
+    to be rewritten.
+  remedy: Project the reference fields in a single item, strictly merge the response into the retained draft and run the complete
+    original verifier.
+- id: RPR-527
+  script: rpr527_explicit_unselected_assertion.py
+  sha256: 254844f1aabd3b232c56de990547d50f09b5084ee4c7e6b16830e254d518a89d
+  symptom_signature: UNSELECTED_ASSERTION_VARIANT_AMENDMENT
+  observed_in: Native SWE.3 scoped recovery qualification, December 2026
+  baseline_revision: e7b5b83b875c0086de57966e7ded0e04813dc96c
+  fix_revision: c88c52b0e5e4eee6959b3da66e9bf6b82364107c
+  error_codes:
+  - SWE3_USPEC_ASSERTION_BUILD_SCOPE
+  operations:
+  - swe3.unsupported_assertion_variant
+  root_cause: An explicitly described unselected assertion-enabled build can miss the existing non-normative applicability
+    classification.
+  remedy: Recognize the bounded handler-only action and oracle under exact delivered build, macro and operation evidence;
+    retain direct and mixed supported obligations.
