@@ -73,7 +73,8 @@ def test_t0_and_population_membership():
     notes = {"propose-uspec-OpA": [note("1" * 64), note("2" * 64)]}
     rows = X.population([(f"{i}.json", raw(c)) for i, c in enumerate((keep, after, other_task, inspector))]
                         + [("bad.json", b"{not json")], notes, "2026-12-19T00:00:00Z")
-    assert [row["input_hash"] for row in rows] == ["1" * 64]
+    # a capture that cannot be parsed is listed, not dropped (review A6)
+    assert [(row["input_hash"], row["code"]) for row in rows] == [("1" * 64, "ELIGIBLE"), (None, "CAPTURE_UNREADABLE")]
     assert rows[0]["capture_sha256"] == hashlib.sha256(raw(keep)).hexdigest() and rows[0]["op"] == "OpA"
 
 

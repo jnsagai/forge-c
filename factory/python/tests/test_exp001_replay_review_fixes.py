@@ -182,3 +182,39 @@ def test_a5_authority_reads_the_sealed_manifest_on_disk(root):  # noqa: F811
     with pytest.raises(X.StageStop) as exc:
         X.authority_check(root, "d" * 64)
     assert exc.value.code == "AUTHORITY_RUNBOOK_MISMATCH"
+
+
+# A6 (probe p5): nothing is excluded silently; captures that cannot be placed get CAPTURE_UNREADABLE
+
+
+def test_a6_unreadable_and_unparsable_captures_are_listed(tmp_path):
+    import hashlib
+    import os
+
+    ok = X.synthetic_capture()
+    no_at = {**X.synthetic_capture("HAL_NoAt_Op"), "at": None}
+    other_role = {**X.synthetic_capture("HAL_Other_Op"), "role": "swe3-inspector"}
+    folder = tmp_path / "captures"
+    folder.mkdir()
+    (folder / "ok.json").write_text(json.dumps(ok))
+    (folder / "bad.json").write_bytes(b"{not json")
+    (folder / "no-at.json").write_text(json.dumps(no_at))
+    (folder / "inspector.json").write_text(json.dumps(other_role))
+    (folder / "big.json").write_bytes(b" " * (X.MAX_CAPTURE + 1))
+    os.symlink(folder / "ok.json", folder / "link.json")
+    os.mkfifo(folder / "fifo.json")
+    captures = X.read_captures(folder)
+    assert [name for name, _ in captures] == ["bad.json", "big.json", "fifo.json", "inspector.json", "link.json",
+                                              "no-at.json", "ok.json"]
+    rows = X.population(captures, {ok["task"]: [{"packet": ok["input_hash"], "result": "VALID"}]},
+                        "2026-12-31T00:00:00Z")
+    codes = {row["file"]: row["code"] for row in rows}
+    assert codes == {"ok.json": "ELIGIBLE", "bad.json": "CAPTURE_UNREADABLE", "no-at.json": "CAPTURE_UNREADABLE",
+                     "big.json": "CAPTURE_UNREADABLE", "link.json": "CAPTURE_UNREADABLE",
+                     "fifo.json": "CAPTURE_UNREADABLE"}
+    by = {row["file"]: row for row in rows}
+    assert by["bad.json"]["capture_sha256"] == hashlib.sha256(b"{not json").hexdigest()
+    assert by["link.json"]["capture_sha256"] is None
+    frozen, population_digest, _ = X.freeze(rows)
+    assert len(frozen) == 6 and {row.get("file") for row in frozen if row["capture_sha256"] is None} == {
+        "big.json", "link.json", "fifo.json"}

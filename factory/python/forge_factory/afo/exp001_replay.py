@@ -335,19 +335,39 @@ def content_code(capture: dict, raw: bytes, notes: list[dict], seen: set[str]) -
     return "ELIGIBLE"
 
 
-def population(captures: list[tuple[str, bytes]], notes: dict[str, list[dict]], t0: str) -> list[dict]:
-    """Captures are (file name, exact bytes). Only `propose-uspec-*` Author captures with `at <= t0` belong."""
-    rows = []
+def read_captures(folder: Path) -> list[tuple[str, bytes | None]]:
+    """Every `*.json` capture of a population folder as (file name, exact bytes), read through the bounded reader.
+    A file that cannot be read (a symlink, a FIFO, oversized, unreadable) is kept with `None`: population() gives
+    it `CAPTURE_UNREADABLE`, so nothing is excluded silently (section 1)."""
+    out = []
+    for path in sorted(Path(folder).glob("*.json")):
+        try:
+            out.append((path.name, _read_production(path, MAX_CAPTURE)))
+        except Refused:
+            out.append((path.name, None))
+    return out
+
+
+def population(captures: list[tuple[str, bytes | None]], notes: dict[str, list[dict]], t0: str) -> list[dict]:
+    """Captures are (file name, exact bytes or None when unreadable). The population is every `propose-uspec-*`
+    Author capture with `at <= t0`. A capture that cannot be read or parsed, or a population capture without an
+    `at` string, cannot be placed and is listed with `CAPTURE_UNREADABLE` (section 1: nothing excluded silently)."""
+    rows, unreadable = [], []
     for name, raw in captures:
         try:
-            capture = json.loads(raw)
+            capture = json.loads(raw) if raw is not None else None
         except (ValueError, UnicodeError):
+            capture = None
+        if not isinstance(capture, dict):
+            unreadable.append((name, raw))
             continue
-        if not (isinstance(capture, dict) and capture.get("role") == "swe3-author"
-                and str(capture.get("task", "")).startswith("propose-uspec-")
-                and isinstance(capture.get("at"), str) and capture["at"] <= t0):
+        if not (capture.get("role") == "swe3-author" and str(capture.get("task", "")).startswith("propose-uspec-")):
             continue
-        rows.append((capture["at"], name, raw, capture))
+        if not isinstance(capture.get("at"), str):
+            unreadable.append((name, raw))
+            continue
+        if capture["at"] <= t0:
+            rows.append((capture["at"], name, raw, capture))
     seen: set[str] = set()
     out = []
     for at, name, raw, capture in sorted(rows, key=lambda row: (row[0], row[1])):
@@ -355,6 +375,9 @@ def population(captures: list[tuple[str, bytes]], notes: dict[str, list[dict]], 
         out.append({"capture_sha256": hashlib.sha256(raw).hexdigest(), "file": name, "at": at,
                     "task": capture["task"], "op": capture["task"].removeprefix("propose-uspec-"),
                     "input_hash": capture.get("input_hash"), "code": code})
+    for name, raw in sorted(unreadable, key=lambda row: row[0]):
+        out.append({"capture_sha256": hashlib.sha256(raw).hexdigest() if raw is not None else None, "file": name,
+                    "at": None, "task": None, "op": None, "input_hash": None, "code": "CAPTURE_UNREADABLE"})
     return out
 
 
@@ -383,7 +406,8 @@ def stratum(order: str, tier: str, hold: bool) -> str:
 def freeze(rows: list[dict]) -> tuple[list[dict], str, bytes]:
     """Population, its digest and the nonce (section 1 steps 1-3)."""
     frozen = sorted(({"capture_sha256": row["capture_sha256"], "code": row["code"], "stratum": row.get("stratum")}
-                     for row in rows), key=lambda row: row["capture_sha256"])
+                     | ({"file": row["file"]} if row["capture_sha256"] is None else {})
+                     for row in rows), key=lambda row: (row["capture_sha256"] or "", row.get("file", "")))
     population_digest = digest(frozen)
     return frozen, population_digest, nonce(population_digest)
 
