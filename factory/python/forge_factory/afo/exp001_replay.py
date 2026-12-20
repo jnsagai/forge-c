@@ -65,6 +65,8 @@ MAX_RECORD = 1024 * 1024
 LEDGER_STATES = ("RESERVED", "SENT", "QUIESCENT", "UNKNOWN", "REFUSED")
 REFUSAL_KEYS = {"schema", "item", "arm", "role", "n", "at", "refusal_code", "reserved", "retry_of", "lifetime"}
 CODE = re.compile(r"[A-Z][A-Z0-9_:-]{0,95}")
+# EXP-D24: refusals that are the arm's outcome (never resent), mapped to the `next_send` action.
+TERMINAL_REFUSALS = {"INSPECTOR_CONTEXT_DOES_NOT_FIT": "NOT_ACCEPTED", "RECONSTRUCTION_FAILED": "RECONSTRUCTION_FAILED"}
 KEEP_FIXED_HEADER = ("PREVIOUSLY FIXED - KEEP FIXED (findings of earlier inspection rounds of this phase that the "
                      "current inspection no longer raises; they are not findings to fix now - keep the answer free of "
                      "each of them, especially when you rewrite more than the findings name):")
@@ -675,7 +677,15 @@ def item_block(content: str, spec: str) -> str:
 
 
 def combine(g: str, i: str | None, code: str | None = None) -> dict:
-    """accepted = (G == VALID) and (I == PASS); UNSCORED stays out of E-A."""
+    """accepted = (G == VALID) and (I == PASS); UNSCORED stays out of E-A. EXP-D24: `INSPECTOR_CONTEXT_DOES_NOT_FIT`
+    is scored accepted=false with nothing sent; `RECONSTRUCTION_FAILED` is neither scored nor UNSCORED and is counted
+    under its own code in rule 1(a)."""
+    if code == "RECONSTRUCTION_FAILED":
+        return {"accepted": None, "scored": False, "code": code, "reconstruction_failed": True}
+    if code == "INSPECTOR_CONTEXT_DOES_NOT_FIT":
+        if g != "VALID" or i not in (None, "FAIL"):
+            raise Refused("SCORING_CODE_INCONSISTENT", code)
+        return {"accepted": False, "scored": True, "code": code}
     if g == "UNSCORED" or i == "UNSCORED":
         return {"accepted": None, "scored": False, "code": code}
     if g != "VALID":
@@ -790,12 +800,18 @@ def resume(ledger: Ledger, item, arm, role, lifetime) -> list[str]:
 
 def next_send(ledger: Ledger, item, arm, role, lifetime) -> dict:
     """The resend rules: at most 2 pre-send resends, 1 UNKNOWN resend on a new lifetime; a completed answer is
-    never resampled. Returns {"action": "DONE"|"SEND"|"UNSCORED"|"WAIT_NEW_LIFETIME", ...}."""
+    never resampled; a scoring refusal (EXP-D24) ends the arm and role. Returns {"action": "DONE"|"SEND"|"UNSCORED"|
+    "WAIT_NEW_LIFETIME"|"NOT_ACCEPTED"|"RECONSTRUCTION_FAILED", ...}."""
     files = {n: value for n, value in ledger.files(item, arm, role).items() if n != "auth"}
     if any("QUIESCENT" in value for value in files.values()):
         return {"action": "DONE"}
     unknown = [n for n, value in files.items() if "UNKNOWN" in value]
     refused = [n for n, value in files.items() if "REFUSED" in value and "SENT" not in value]
+    # EXP-D24: a scoring refusal is the arm's outcome, never a reason to resend (contract sections 3 and 4).
+    for n in sorted(refused):
+        code = json.loads(files[n]["REFUSED"].read_bytes()).get("refusal_code")
+        if code in TERMINAL_REFUSALS:
+            return {"action": TERMINAL_REFUSALS[code], "code": code, "n": n}
     if len(unknown) >= 2:
         return {"action": "UNSCORED", "code": "SECOND_UNKNOWN"}
     if len(refused) > 2:
