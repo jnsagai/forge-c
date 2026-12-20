@@ -101,3 +101,101 @@ def stage_a_enabled(monkeypatch):
 
 test_b3_the_launcher_records_r_code_for_the_driver = pytest.mark.usefixtures("stage_a_enabled")(
     test_b3_the_launcher_records_r_code_for_the_driver)
+
+
+# --- B4 -------------------------------------------------------------------------------------------------------
+
+
+class Services:
+    def __init__(self, states=("inactive", "inactive")):
+        self.states = states
+
+    def __call__(self, argv, **kw):
+        return type("R", (), {"stdout": "\n".join(self.states) + "\n"})()
+
+
+def guard_fixture(tmp_path, *, cpus="4-23", fds=None, services=("inactive", "inactive"), full60="0.00",
+                  mem_kib=100 * 1024 * 1024, monitor=None):
+    from test_exp001_replay_isolation import fake_proc
+
+    proc = fake_proc(tmp_path / "proc-tree", {10: "4-23", 11: cpus}, {10: [11]}, fds)
+    (proc / "pressure").mkdir()
+    (proc / "pressure/memory").write_text(f"some avg10=0.00 avg60=0.00 avg300=0.00 total=1\n"
+                                          f"full avg10=0.00 avg60={full60} avg300=0.00 total=1\n")
+    (proc / "meminfo").write_text(f"MemTotal:       131072000 kB\nMemAvailable:   {mem_kib} kB\n")
+    cgroup = tmp_path / "cgroup"
+    cgroup.mkdir()
+    (cgroup / "memory.events").write_text("low 0\nhigh 0\nmax 0\noom 0\noom_kill 0\n")
+    root = tmp_path / "root"
+    return X.PreSendGuard(root=root, pids=lambda: [10], cgroup=cgroup, proc=proc, run=Services(services),
+                          monitor=monitor)
+
+
+def test_b4_start_guards_refuse(tmp_path):
+    guard_fixture(tmp_path / "ok").start()
+    for kw, reason in (({"services": ("active", "inactive")}, "GUARD_SERVICE_ACTIVE"),
+                       ({"mem_kib": 90 * 1024 * 1024}, "MEMORY_AVAILABLE_LOW")):
+        with pytest.raises(Refused) as exc:
+            guard_fixture(tmp_path / reason, **kw).start()
+        assert (exc.value.code, exc.value.detail) == ("START_GUARD_REFUSED", reason)
+
+
+def test_b4_confinement_violation_retires_then_stops_across_lifetimes(tmp_path):
+    for case, kw, code in (("cpu", {"cpus": "0-23"}, "CPU_CONFINEMENT_VIOLATED"),
+                           ("gpu", {"fds": {11: ["/dev/nvidia0"]}}, "GPU_DEVICE_OPEN")):
+        guard = guard_fixture(tmp_path / case, **kw)
+        with pytest.raises(X.RetireLifetime) as first:
+            guard.check()
+        assert first.value.code == code and guard.violations() == 1
+        relaunched = X.PreSendGuard(root=guard.root, pids=guard.pids, cgroup=guard.cgroup, proc=guard.proc,
+                                    run=guard.run)  # a new lifetime: the count comes from the records
+        with pytest.raises(X.StageStop) as second:
+            relaunched.check()
+        assert second.value.code == code and relaunched.violations() == 2
+        assert json.loads((guard.root / "monitor/violation-1.json").read_bytes())["code"] == code
+
+
+def test_b4_pause_reasons(tmp_path):
+    guard = guard_fixture(tmp_path / "a")
+    guard.start()
+    assert guard.check() == []
+    (guard.cgroup / "memory.events").write_text("low 0\nhigh 3\nmax 1\noom 0\noom_kill 0\n")
+    assert guard.check() == ["MEMORY_HIGH_EVENTS", "MEMORY_MAX_EVENTS"]
+    assert guard.check() == []  # compared with the previous check
+    assert guard_fixture(tmp_path / "b", full60="5.01").check() == ["MEMORY_PRESSURE"]
+    assert guard_fixture(tmp_path / "c", services=("inactive", "active")).check() == ["GUARD_SERVICE_ACTIVE"]
+    slow = guard_fixture(tmp_path / "d", monitor=lambda: ({("swe3-author", "propose-uspec"): 100.0},
+                                                         {("swe3-author", "propose-uspec"): [120.0] * 10}))
+    assert slow.check() == ["PRODUCTION_SLOWER:swe3-author|propose-uspec"]
+    assert len(list((guard.root / "monitor").glob("pause-*.json"))) == 1
+
+
+def test_b4_send_runs_the_guard_first(tmp_path):
+    import asyncio
+
+    from forge_factory.lrtx.compute_profile import REFERENCE_MODELS
+
+    body = json.dumps(X.synthetic_capture()["request"]).encode()
+    authority = []
+
+    def send(guard, root, n=1):
+        workers = X.FakeWorkers(dict(REFERENCE_MODELS))
+
+        async def post(client, route, body_, deadline):
+            return 200, {"choices": [{"message": {"content": "{}"}, "finish_reason": "stop"}]}
+
+        ctx = X.SendContext(root=root, workers=workers, client=None, manifest_sha256="0" * 64, lifetime=1,
+                            current_instance=lambda: {"i": 1}, measure=X.fake_measure(),
+                            authority=lambda: authority.append(n), post=post, guard=guard)
+        return asyncio.run(X.send(ctx, item="i", arm="control", role="author", body=body, cap=X.C_A_MIN, n=n,
+                                  retry_of=None))
+
+    paused = guard_fixture(tmp_path / "p", services=("active", "inactive"))
+    assert send(paused, tmp_path / "p/root") == {"state": "PAUSED", "reasons": ["GUARD_SERVICE_ACTIVE"]}
+    assert authority == [] and not (tmp_path / "p/root/ledger").exists()
+    bad = guard_fixture(tmp_path / "v", cpus="0-3")
+    with pytest.raises(X.RetireLifetime):
+        send(bad, tmp_path / "v/root")
+    assert authority == [] and not (tmp_path / "v/root/ledger").exists()
+    good = guard_fixture(tmp_path / "g")
+    assert send(good, tmp_path / "g/root")["state"] == "QUIESCENT" and authority == [1]

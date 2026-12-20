@@ -1033,6 +1033,12 @@ async def send(ctx: SendContext, *, item: str, arm: str, role: str, body: bytes,
             lifetime=ctx.lifetime))
         return {"state": "REFUSED", "code": code}
 
+    # 0. Pre-send guards (sections 5.5/5.6, B4): a violation retires the lifetime or stops the stage; a pause
+    # reason defers the send. Either way nothing is reserved or sent.
+    if ctx.guard is not None:
+        reasons = ctx.guard.check()
+        if reasons:
+            return {"state": "PAUSED", "reasons": reasons}
     # 1. Authority (section 6). An authority refusal has no reservation and no `n`.
     try:
         (ctx.authority or (lambda: authority_check(ctx.root, ctx.manifest_sha256)))()
@@ -1281,6 +1287,91 @@ def pause_reasons(base: dict, recent: dict[tuple[str, str], list[float]], memory
     if guards_active:
         reasons.append("GUARD_SERVICE_ACTIVE")
     return reasons
+
+
+class RetireLifetime(Exception):
+    """A first confinement violation (section 5.5): the driver retires the lifetime (exit 75); no send is made."""
+
+    def __init__(self, code):
+        self.code = code
+        super().__init__(code)
+
+
+START_MEMORY_FLOOR_KIB = (75 + 16) * 1024 * 1024  # MemAvailable >= 75 GiB + available_memory_floor_mib (section 5.5)
+
+
+@dataclass
+class PreSendGuard:
+    """Sections 5.5 and 5.6, run at start and before every send (B4). `pids()` gives the driver pid and each
+    worker's bwrap pid; their trees must keep `Cpus_allowed_list: 4-23` and hold no `/dev/nvidia*` descriptor. A
+    violation is recorded under `ROOT/monitor/`; the first retires the lifetime, the second (counted across
+    lifetimes) stops the stage. A guard service, memory pressure, grown `memory.events` or a slower production
+    order pauses the send; pauses are recorded and are not failures."""
+    root: Path
+    pids: object
+    cgroup: Path | None = None
+    proc: Path = Path("/proc")
+    run: object = subprocess.run
+    monitor: object = None  # () -> (baseline, recent) of the production order (section 5.6)
+    events: dict | None = None
+
+    def _record(self, kind: str, record: dict) -> None:
+        folder = self.root / "monitor"
+        k = 1 + len(list(folder.glob(f"{kind}-*.json"))) if folder.is_dir() else 1
+        immutable_json(folder / f"{kind}-{k}.json", {**record, "at": _utc()})
+
+    def violations(self) -> int:
+        folder = self.root / "monitor"
+        return len(list(folder.glob("violation-*.json"))) if folder.is_dir() else 0
+
+    def memory_events(self) -> dict:
+        if self.cgroup is None:
+            return {"high": 0, "max": 0}
+        rows = dict(line.split() for line in (Path(self.cgroup) / "memory.events").read_text().splitlines()
+                    if len(line.split()) == 2)
+        return {key: int(rows.get(key, 0)) for key in ("high", "max")}
+
+    def memory_full_avg60(self) -> float:
+        text = (self.proc / "pressure/memory").read_text()
+        match = re.search(r"(?m)^full .*\bavg60=([0-9.]+)", text)
+        return float(match[1]) if match else 0.0
+
+    def confinement(self) -> None:
+        try:
+            pids = list(self.pids())
+            affinity_guard(pids, self.proc)
+            nvidia_fd_guard(pids, self.proc)
+        except Refused as exc:
+            self._record("violation", {"code": exc.code, "detail": exc.detail})
+            if self.violations() >= 2:
+                raise StageStop(exc.code) from None
+            raise RetireLifetime(exc.code) from None
+
+    def start(self) -> None:
+        """Start guards: both guard services inactive, MemAvailable above the floor, confinement; refuses."""
+        if not guard_services_inactive(self.run):
+            raise Refused("START_GUARD_REFUSED", "GUARD_SERVICE_ACTIVE")
+        meminfo = (self.proc / "meminfo").read_text()
+        match = re.search(r"(?m)^MemAvailable:\s+(\d+) kB$", meminfo)
+        if not match or int(match[1]) < START_MEMORY_FLOOR_KIB:
+            raise Refused("START_GUARD_REFUSED", "MEMORY_AVAILABLE_LOW")
+        self.confinement()
+        self.events = self.memory_events()
+
+    def check(self) -> list[str]:
+        """Before a send: confinement (raises), then the pause reasons ([] means send)."""
+        self.confinement()
+        events = self.memory_events()
+        before = self.events if self.events is not None else events
+        base, recent = self.monitor() if self.monitor else ({}, {})
+        reasons = pause_reasons(base, recent, self.memory_full_avg60(), events["high"] > before["high"],
+                                not guard_services_inactive(self.run))
+        if events["max"] > before["max"]:
+            reasons.append("MEMORY_MAX_EVENTS")
+        self.events = events  # memory.events are compared with the previous check
+        if reasons:
+            self._record("pause", {"reasons": reasons, "memory_events": events})
+        return reasons
 
 
 # ---------------------------------------------------------------------------------------------------------------
