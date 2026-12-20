@@ -7,6 +7,7 @@ import importlib.util
 import json
 import sqlite3
 import subprocess
+from pathlib import Path
 
 import pytest
 from forge_factory.afo import authz
@@ -108,15 +109,47 @@ def test_existing_base_below_the_root_is_allowed_and_fails(host):
     assert row["waiver_base_allowed"] is True and row["would_be_allowed_once_created"] is False and rc == 1
 
 
-def test_line_queue_is_opened_immutable_read_only(host, monkeypatch):
-    seen = []
-    real = sqlite3.connect
-    monkeypatch.setattr(P0.sqlite3, "connect", lambda target, **kw: seen.append(target) or real(target, **kw))
+def test_line_queue_is_read_from_a_private_copy_with_its_wal(host, monkeypatch):
+    """Rows still in the `-wal` (not checkpointed) are seen; SQLite opens only the copy, `mode=ro`."""
     db = host.state / "supervisor/line-queue.sqlite3"
-    before = db.stat().st_mtime_ns, sorted(p.name for p in db.parent.iterdir())
-    assert P0.line_bases(host.state) == ["/srv/line-auth"]
-    assert seen == [f"file:{db}?mode=ro&immutable=1"]
-    assert (db.stat().st_mtime_ns, sorted(p.name for p in db.parent.iterdir())) == before
+    writer = sqlite3.connect(db)
+    writer.execute("PRAGMA journal_mode=WAL")
+    writer.execute("PRAGMA wal_autocheckpoint=0")
+    writer.execute("INSERT INTO orders VALUES (?)", (json.dumps({"origin": {"auth_base": "/srv/wal-only"}}),))
+    writer.commit()
+    try:
+        wal = db.with_name(db.name + "-wal")
+        assert wal.stat().st_size > 0
+        seen = []
+        real = sqlite3.connect
+        monkeypatch.setattr(P0.sqlite3, "connect", lambda target, **kw: seen.append(target) or real(target, **kw))
+        before = {p.name: (p.stat().st_size, p.stat().st_mtime_ns) for p in db.parent.iterdir()}
+        P0.QUEUES.clear()
+        assert P0.line_bases(host.state) == ["/srv/line-auth", "/srv/wal-only"]
+        assert len(seen) == 1 and seen[0].endswith("/line-queue.sqlite3?mode=ro") and str(db.parent) not in seen[0]
+        assert {p.name: (p.stat().st_size, p.stat().st_mtime_ns) for p in db.parent.iterdir()} == before
+        assert P0.QUEUES[str(db)]["wal_bytes"] == wal.stat().st_size > 0
+        assert not Path(seen[0].removeprefix("file:").split("?")[0]).parent.exists()  # the private copy is removed
+    finally:
+        writer.close()
+
+
+def test_a_root_parent_without_the_sticky_bit_is_warned(host):
+    rc, report = run(host.tmp, "--qualification-unit", "forge-line-a.service",
+                     "--qualification-unit", "forge-cpu-qual@.service")
+    assert report["warnings"] == [] and report["waiver_roots"][0]["parent_sticky"] is False
+    host.tmp.chmod(0o2771)  # like /mnt/data: group-writable, no sticky bit
+    try:
+        rc, report = run(host.tmp, "--qualification-unit", "forge-line-a.service",
+                         "--qualification-unit", "forge-cpu-qual@.service")
+        assert rc == 0 and report["result"] == "PASS"  # a warning, not a failure
+        assert [w["warning"] for w in report["warnings"]] == ["PARENT_NOT_STICKY"]
+        host.tmp.chmod(0o3771)  # sticky
+        rc, report = run(host.tmp, "--qualification-unit", "forge-line-a.service",
+                         "--qualification-unit", "forge-cpu-qual@.service")
+        assert report["warnings"] == [] and report["waiver_roots"][0]["parent_sticky"] is True
+    finally:
+        host.tmp.chmod(0o700)
 
 
 def test_lexical_rule_and_redaction(host, monkeypatch):

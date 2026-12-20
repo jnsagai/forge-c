@@ -909,3 +909,5 @@ Rp is that commit, cloned with `git clone --no-local <case>/repo ROOT/rp/<sha>`.
 | r25 `…-25` | cmd 59, `source-b632ac08fed8ad72` | 9/9 | ok, 308 rows | `bounded-recovery-wait-capa476-cre-v1` → `39445dae` (the LCAPA-476 tip), identity ok | 1010/1010 equal | **Resolves** |
 
 **Follow-up, not built in this PR.** The production source should record `factory_revision` itself. Port `lrtx/swe3_order.py:167-224` (the `factory_revision(require_observed=True)` record at prepare) into the lane lineage through CRE: registry → CAPA → reproducer → promotion gate. Proposed CAPA title: "SWE.3 order manifests on the qualification lane record no factory revision". Until it lands, EXP-D28 is the only revision source.
+
+**F2 decision (coordinator, 2026-12-20).** A C4 binding may be a `base.json` record of case `P0_L_BASE_FROM_SEALED_SOURCE`, whose commit was built from the sealed source rather than the other way round, because C5 recomputes every file; r24 (`f0fceba5`) therefore resolves. `BASE_RECORDS_ACCEPTED = True` in `exp001_replay.py` records this decision.

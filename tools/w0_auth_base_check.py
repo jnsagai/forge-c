@@ -10,17 +10,20 @@ Bases collected per unit:
 - `FORGE_AFO_AUTH_DIR` (or its default under the unit's repo root);
 - every absolute path a unit names: path-valued `FORGE_*` keys in `Environment=`/`EnvironmentFile=`, path words of
   `Exec*=` lines and `WorkingDirectory=` (this covers the private roots and soak intake files a unit passes);
-- the explicit Line `auth_base` values in the unit's Line queue, opened `mode=ro&immutable=1` (no lock, no journal);
+- the explicit Line `auth_base` values in the unit's Line queue, read `mode=ro` from a private temp copy of the
+  database and its `-wal` (so rows not yet checkpointed are seen; the production files are never opened by SQLite);
 - `auth_base`/`line_origin` values inside JSON files the unit names (soak intake descriptors and campaign origins).
 Only path values are kept: other environment values, which may hold credentials, are never copied into the report.
 
 For each base the report gives `waiver_base_allowed` of the W0 `authz` in this checkout and, separately,
 `would_be_allowed_once_created`: the path does not exist yet but lies lexically below a waiver root. Each waiver root
-is reported with its existence, owner and mode, and whether `authz.waiver_root_private` accepts it.
+is reported with its existence, owner and mode, and whether `authz.waiver_root_private` accepts it; a warning (not a
+failure) is raised when a root's parent is group/other-writable without the sticky bit (the rename/replace race of
+ADR-DA-028 decision 4).
 
 FAIL if: a waiver root is missing or not private; a base of a unit that is not named as a qualification unit is
 allowed, or would be once created; such a unit's text names a waiver root; or a sealed native receipt mixes
-approvers. Nothing is written except the JSON report (`--out`).
+approvers. Nothing is written except the JSON report (`--out`) and the private temp copies, removed after reading.
 Usage: python3 tools/w0_auth_base_check.py [--out FILE] [--qualification-unit NAME]... [--redact-home]
 """
 from __future__ import annotations
@@ -31,10 +34,12 @@ import os
 import pwd
 import re
 import shlex
+import shutil
 import sqlite3
 import stat
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
@@ -143,14 +148,30 @@ def _walk(value, out: set[str], keys=ORIGIN_KEYS) -> None:
             _walk(v, out, keys)
 
 
+QUEUES: dict[str, dict] = {}
+
+
 def line_bases(state_dir: Path) -> list[str]:
-    """Explicit Line `auth_base` values in a Line queue, read with `mode=ro&immutable=1` (no lock, no journal)."""
+    """Explicit Line `auth_base` values in a Line queue. The database and its `-wal` are copied byte for byte into a
+    private temp dir and the copy is opened `mode=ro`, so un-checkpointed rows are read and SQLite never opens the
+    production files (no lock, no `-shm`). The sizes are recorded in QUEUES."""
     db = state_dir / "supervisor/line-queue.sqlite3"
     if not db.is_file():
         return []
+    wal = db.with_name(db.name + "-wal")
+    QUEUES[str(db)] = {"db_bytes": db.stat().st_size, "wal_bytes": wal.stat().st_size if wal.is_file() else 0}
+    with tempfile.TemporaryDirectory(prefix="w0-p0-queue-") as tmp:
+        copy = Path(tmp) / db.name
+        shutil.copyfile(db, copy)
+        if wal.is_file():
+            shutil.copyfile(wal, Path(tmp) / wal.name)
+        return _queue_bases(copy)
+
+
+def _queue_bases(db: Path) -> list[str]:
     out: set[str] = set()
     try:
-        conn = sqlite3.connect(f"file:{db}?mode=ro&immutable=1", uri=True)
+        conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
         try:
             tables = [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")]
             for table in tables:
@@ -197,6 +218,12 @@ def root_state(root: Path) -> dict:
     row.update(exists=True, owner=owner, owner_is_self=info.st_uid == os.getuid(), mode=oct(stat.S_IMODE(info.st_mode)),
                setgid=bool(info.st_mode & stat.S_ISGID), is_dir=stat.S_ISDIR(info.st_mode),
                private=authz.waiver_root_private(root) is not None)
+    try:
+        parent = os.stat(root.parent)
+        row.update(parent_sticky=bool(parent.st_mode & stat.S_ISVTX),
+                   parent_shared_writable=bool(parent.st_mode & 0o022))
+    except OSError:
+        pass
     return row
 
 
@@ -236,8 +263,11 @@ def main(argv: list[str] | None = None) -> int:
     a = ap.parse_args(argv)
     report = {"schema": "forge-c/w0-auth-base-check/2", "authz": str(Path(authz.__file__).resolve()),
               "waiver_roots": [root_state(Path(r)) for r in authz.WAIVER_ROOTS], "units": [], "receipts": [],
-              "failures": []}
+              "failures": [], "warnings": []}
     for root in report["waiver_roots"]:
+        if root.get("parent_shared_writable") and not root.get("parent_sticky"):
+            report["warnings"].append({"waiver_root": root["root"], "warning": "PARENT_NOT_STICKY",
+                                       "detail": "another account can rename or swap this root (ADR-DA-028 dec. 4)"})
         if not root["exists"]:
             report["failures"].append({"waiver_root": root["root"], "reason": "MISSING"})
         elif not root["private"]:
@@ -279,6 +309,7 @@ def main(argv: list[str] | None = None) -> int:
             report["receipts"].append(row)
             if row["mixed"]:
                 report["failures"].append({"receipt": row["receipt"], "mixed_approvers": row["approvers"]})
+    report["line_queues"] = dict(sorted(QUEUES.items()))
     report["counts"] = {"units": len(found), "loaded": sum("load" in s for s in found.values()),
                         "unit_files": sum("file_state" in s for s in found.values()),
                         "bases": sum(len(u["bases"]) for u in report["units"]),
@@ -293,6 +324,7 @@ def main(argv: list[str] | None = None) -> int:
         a.out.parent.mkdir(parents=True, exist_ok=True)
         a.out.write_text(text + "\n")
     print(json.dumps({"result": report["result"], **report["counts"], "failures": len(report["failures"]),
+                      "warnings": len(report["warnings"]),
                       "receipts": len(report["receipts"])}, sort_keys=True))
     return 0 if report["result"] == "PASS" else 1
 
