@@ -1371,7 +1371,7 @@ def _tracked_only():
 
 
 def rebuild_author(job):
-    from forge_factory.lrtx import structured, swe3_design, swe3_tasks
+    from forge_factory.lrtx import structured, swe3_design, swe3_module, swe3_tasks
     from forge_factory.lrtx.swe3_handoff import accepted_architecture, review_profile
     from forge_factory.lrtx.swe3_sources import open_sources
     from forge_factory.lrtx.swe3_order import load_order
@@ -1381,6 +1381,8 @@ def rebuild_author(job):
     upstream = accepted_architecture(arch)
     swe1 = arch.parent.parent / upstream["source"]["order"] / "workspace"
     bundle = open_sources(arch, swe1)
+    # R1 step 1 (lrtx/swe3_order.py:298): the bundle Rp opens is the one the order bound its module rules to
+    assert swe3_module.binding(bundle) == order["module_rules_sha256"], "MODULE_RULES_CHANGED"
     assert review_profile()["sha256"] == order["criteria_sha256"], "CRITERIA_CHANGED"
     design = json.loads(Path(job["design_receipt"]).read_bytes())
     unit = job["unit"]

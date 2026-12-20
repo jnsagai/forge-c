@@ -330,6 +330,12 @@ def review_profile():
 def open_sources(architecture, source):
     return {"text": (Path(architecture) / "source.txt").read_text()}
 ''',
+    "factory/python/forge_factory/lrtx/swe3_module.py": '''import hashlib
+
+
+def binding(bundle):
+    return hashlib.sha256(bundle["text"].encode()).hexdigest()
+''',
     "factory/python/forge_factory/lrtx/swe3_order.py": '''import json
 from pathlib import Path
 
@@ -352,7 +358,8 @@ def rp(tmp_path):
     order_dir = data / "order"
     order_dir.mkdir()
     (order_dir / "order.json").write_text(json.dumps({"architecture": str(arch), "criteria_sha256": "c" * 64,
-                                                      "profile": "p"}))
+                                                      "profile": "p", "module_rules_sha256": hashlib.sha256(
+                                                          b"the operation source").hexdigest()}))
     (data / "design.json").write_text(json.dumps({"answer": {}}))
     root = tmp_path / "replay"
     root.mkdir(mode=0o700)
@@ -364,7 +371,8 @@ def rp(tmp_path):
                              pycache=root / f"pycache/h{n}", state=root / "rp-state",
                              protected=[str(data)], writable=[str(root)])
 
-    return type("RP", (), {"clone": clone, "revision": revision, "harness": staticmethod(harness), "data": data})
+    return type("RP", (), {"clone": clone, "revision": revision, "harness": staticmethod(harness), "data": data,
+                           "order_dir": order_dir})
 
 
 def expected_request(instructions=f"Specify {OP}. Use EARS."):

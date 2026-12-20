@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 
 from forge_factory.afo import exp001_replay as X
+from test_exp001_replay_rebuild import rp  # noqa: F401 - the Rp harness fixture
 
 
 def _refusal(ledger, item, arm, role, n, code, reserved=False):
@@ -125,3 +126,20 @@ def test_a3_c4_breaks_on_a_contradicting_base_record_and_lists_skipped_records(t
     assert out["revision"] == revision
     assert out["skipped"] == [{"case": "other-case-cre-v1", "record": str(other / "unapplied-runtime-candidate.json"),
                                "reason": "STATE:CANDIDATE_REJECTED"}]
+
+
+# A4: R1 step 1 checks the module-rules binding of the bundle Rp opens
+
+
+def test_a4_harness_refuses_a_bundle_whose_module_rules_binding_differs(rp):
+    import pytest
+    import test_exp001_replay_rebuild as RB
+    from forge_factory.afo.durable import Refused
+
+    order = json.loads((rp.order_dir / "order.json").read_text())
+    (rp.order_dir / "order.json").write_text(json.dumps({**order, "module_rules_sha256": "0" * 64}))
+    with pytest.raises(Refused) as exc:
+        rp.harness(1)
+    assert "MODULE_RULES_CHANGED" in exc.value.detail
+    (rp.order_dir / "order.json").write_text(json.dumps(order))
+    assert X.r1_holds(rp.harness(2), RB.expected_request())
