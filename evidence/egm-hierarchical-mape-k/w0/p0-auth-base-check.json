@@ -1,0 +1,3304 @@
+{
+ "as_found": {
+  "counts": {
+   "allowed": 5,
+   "bases": 957,
+   "loaded": 132,
+   "unit_files": 156,
+   "units": 158,
+   "would_be_allowed_once_created": 0
+  },
+  "failures": [
+   {
+    "exists": true,
+    "path": "/mnt/data/forge-c-egm-qualification-20261218/pr60-main/factory/python",
+    "production": false,
+    "realpath": "/mnt/data/forge-c-egm-qualification-20261218/pr60-main/factory/python",
+    "source": "exec:0",
+    "unit": "forge-swe3-preflight-114a2bd9596ca4c4d7c5032ac400c3ad3cbef8941d7f0e7bf25fdcb6da2843be-1.service",
+    "waiver_base_allowed": true,
+    "would_be_allowed_once_created": false
+   },
+   {
+    "exists": true,
+    "path": "/mnt/data/forge-c-egm-qualification-20261218/pr60-main/tools",
+    "production": false,
+    "realpath": "/mnt/data/forge-c-egm-qualification-20261218/pr60-main/tools",
+    "source": "exec:1",
+    "unit": "forge-swe3-preflight-114a2bd9596ca4c4d7c5032ac400c3ad3cbef8941d7f0e7bf25fdcb6da2843be-1.service",
+    "waiver_base_allowed": true,
+    "would_be_allowed_once_created": false
+   },
+   {
+    "exists": true,
+    "path": "/mnt/data/forge-c-egm-qualification-20261218/scratch/mode0700-tests/pr60main-33af4bd8-20261219T100425Z/test_busy_native_fence_and_new0/private-replay/forge-het-managed-11111111111111111111111111111111/preflight",
+    "production": false,
+    "realpath": "/mnt/data/forge-c-egm-qualification-20261218/scratch/mode0700-tests/pr60main-33af4bd8-20261219T100425Z/test_busy_native_fence_and_new0/private-replay/forge-het-managed-11111111111111111111111111111111/preflight",
+    "source": "exec:2",
+    "unit": "forge-swe3-preflight-114a2bd9596ca4c4d7c5032ac400c3ad3cbef8941d7f0e7bf25fdcb6da2843be-1.service",
+    "waiver_base_allowed": true,
+    "would_be_allowed_once_created": false
+   },
+   {
+    "exists": true,
+    "path": "/mnt/data/forge-c-egm-qualification-20261218/scratch/mode0700-tests/pr60main-33af4bd8-20261219T100425Z/test_busy_native_fence_and_new0/private-replay/orders/COHORT-REPLAY/detailed-design",
+    "production": false,
+    "realpath": "/mnt/data/forge-c-egm-qualification-20261218/scratch/mode0700-tests/pr60main-33af4bd8-20261219T100425Z/test_busy_native_fence_and_new0/private-replay/orders/COHORT-REPLAY/detailed-design",
+    "source": "exec:3",
+    "unit": "forge-swe3-preflight-114a2bd9596ca4c4d7c5032ac400c3ad3cbef8941d7f0e7bf25fdcb6da2843be-1.service",
+    "waiver_base_allowed": true,
+    "would_be_allowed_once_created": false
+   },
+   {
+    "exists": true,
+    "path": "/mnt/data/forge-c-egm-qualification-20261218/scratch/toolchains/qualification-venv312/bin/python",
+    "production": false,
+    "realpath": "/mnt/data/forge-c-egm-qualification-20261218/scratch/toolchains/qualification-python/cpython-3.12.14-linux-x86_64-gnu/bin/python3.12",
+    "source": "exec:4",
+    "unit": "forge-swe3-preflight-114a2bd9596ca4c4d7c5032ac400c3ad3cbef8941d7f0e7bf25fdcb6da2843be-1.service",
+    "waiver_base_allowed": true,
+    "would_be_allowed_once_created": false
+   },
+   {
+    "names_waiver_root": [
+     "/mnt/data/forge-c-egm-qualification-20261218"
+    ],
+    "unit": "forge-swe3-preflight-114a2bd9596ca4c4d7c5032ac400c3ad3cbef8941d7f0e7bf25fdcb6da2843be-1.service"
+   }
+  ],
+  "full_report_sha256": "4f85989afb8306afc0fa7b5222b54b483c804d94569637b55304f907e2a903b4",
+  "qualification_units": [],
+  "result": "FAIL",
+  "schema": "forge-c/w0-auth-base-check/2",
+  "units": [
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "static",
+    "load": null,
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-022-enable-defect-mode.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 1,
+    "file_state": "disabled",
+    "load": null,
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-022-enable-defect-mode.timer",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 10,
+    "file_state": "static",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": true,
+    "unit": "forge-022-maint-crash.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 1,
+    "file_state": "enabled",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-022-maint-crash.timer",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 8,
+    "file_state": "static",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-022-maint-defect.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 1,
+    "file_state": "enabled",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-022-maint-defect.timer",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 3,
+    "file_state": "static",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-022-maint-follow.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 1,
+    "file_state": "enabled",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-022-maint-follow.timer",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 17,
+    "file_state": "static",
+    "load": null,
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-afo-watchdog-014-<host>.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 1,
+    "file_state": "disabled",
+    "load": null,
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-afo-watchdog-014-<host>.timer",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 3,
+    "file_state": "linked",
+    "load": null,
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-aspice-expiry-20261028.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 63,
+    "file_state": "enabled",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-c-floor-swe1.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 2,
+    "file_state": "enabled",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-c-floor-tailnet.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 5,
+    "file_state": "static",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-c-model-exchanges.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 1,
+    "file_state": "enabled",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-c-model-exchanges.timer",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 7,
+    "file_state": "enabled",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-c-operator-chat.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 18,
+    "file_state": "disabled",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-conductor-local-<host>.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 1,
+    "file_state": "enabled",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-cpu-qualification.path",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 6,
+    "file_state": "static",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-cpu-qualification.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 1,
+    "file_state": "enabled",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-cpu-qualification.timer",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 9,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-cpu-qwen-mtp-comparison-20261216.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 9,
+    "file_state": "static",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-cre-observer.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 1,
+    "file_state": "enabled",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-cre-observer.timer",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "enabled",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-download-qwen38-q8.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 19,
+    "file_state": "static",
+    "load": null,
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-e2e-expiry-20261028.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 1,
+    "file_state": "disabled",
+    "load": null,
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-e2e-expiry-20261028.timer",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 5,
+    "file_state": "static",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-factory-kpis.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 1,
+    "file_state": "enabled",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-factory-kpis.timer",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "static",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-housekeeping.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 1,
+    "file_state": "enabled",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-housekeeping.timer",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 19,
+    "file_state": "static",
+    "load": null,
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-idr-m1-20261028.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 14,
+    "file_state": "enabled",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-line-conductor-local.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 10,
+    "file_state": "static",
+    "load": null,
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-line-progress-supervisor-local.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 9,
+    "file_state": "static",
+    "load": null,
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-line-provider-restore-local.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 8,
+    "file_state": "static",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-line-watchdog-local.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 1,
+    "file_state": "enabled",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-line-watchdog-local.timer",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 9,
+    "file_state": "static",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-model-log-kpis.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 1,
+    "file_state": "enabled",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-model-log-kpis.timer",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-npu-compat-userspace-20261216.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-npu-compat-userspace-final-20261216.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-npu-compat-userspace-resume-20261216.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-npu-prepare-pinned-sdk-20261216.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-npu-prepare-pinned-sdk-resume-20261216.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-openvino-npu-layout-minimum-qwen-20261216.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-openvino-npu-partial-layout-20261216.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 14,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-openvino-npu-real-weights-20261216.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-openvino-sdk-verifiable-ranges-20261216.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 6,
+    "file_state": "static",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-owner-autodeploy.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 1,
+    "file_state": "enabled",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-owner-autodeploy.timer",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "enabled",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-owner-guided-maintenance-followup.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 1,
+    "file_state": "static",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-qualification.slice",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 9,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-qwen-cpu-inspection-tuning-20261216.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 19,
+    "file_state": "static",
+    "load": null,
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-qwen-golive-20261028.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "enabled",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-qwen-mission-recorder.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 9,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-r23-readback-inspector-qualification-20261216.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 5,
+    "file_state": "static",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-stalled-recovery.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 1,
+    "file_state": "enabled",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-stalled-recovery.timer",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 1,
+    "file_state": null,
+    "load": "not-found",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-supervisor.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 3,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-swe3-capa361-qualification.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 3,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-swe3-capa363-qualification.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 9,
+    "file_state": "static",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-swe3-cpu-preflight.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 1,
+    "file_state": "enabled",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-swe3-cpu-preflight.timer",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 12,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-swe3-fast-forward-native-import-r21-shadow-bound.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 12,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-swe3-fast-forward-native-import-r21-shadow-copy.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 12,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-swe3-fast-forward-native-import-r21-shadow.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-swe3-native-progress-shadow-c392.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 5,
+    "bases": 8,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [
+     "/mnt/data/forge-c-egm-qualification-20261218"
+    ],
+    "production": false,
+    "unit": "forge-swe3-preflight-114a2bd9596ca4c4d7c5032ac400c3ad3cbef8941d7f0e7bf25fdcb6da2843be-1.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 9,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-swe3-qualify-capa370-v2.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 9,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-swe3-qualify-capa370.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-swe3-qualify-capa387.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-swe3-qualify-capa388.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-swe3-qualify-capa392.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-swe3-qualify-capa403.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-swe3-qualify-capa406.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 11,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-swe3-r20-capa360-deinit-recovery.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 5,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-swe3-r20-capa360-resume-check.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 12,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-swe3-r21-capa368-encoder-recovery.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 10,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-swe3-successor-shadow-from-r22-c396.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 10,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-swe3-successor-shadow-from-r22-c410-callback.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 7,
+    "file_state": "static",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-l52i-qwen-recovery-request.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 1,
+    "file_state": "enabled",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-l52i-qwen-recovery-request.timer",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 6,
+    "file_state": "static",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-l52p-qwen-recovery-request.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 1,
+    "file_state": "enabled",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-l52p-qwen-recovery-request.timer",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 7,
+    "file_state": "enabled",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-assumption-rework-rollforward-20261211-12.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 6,
+    "file_state": "disabled",
+    "load": null,
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-assumption-source-recovery-20261210-04.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 6,
+    "file_state": "disabled",
+    "load": null,
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-disposition-recovery-20261210-06.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 5,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-gpu-20261205-03.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-gpu-20261205-04.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-gpu-20261205-05.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-gpu-20261205-06.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-gpu-20261205-07.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-gpu-20261205-08.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-gpu-20261205-09.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-gpu-20261205-10.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-gpu-20261205-11.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-gpu-20261205-12.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-gpu-20261205-13.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-gpu-20261205-14.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-gpu-20261205-15.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-gpu-20261205-16.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-gpu-20261205-17.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-gpu-20261205-18.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-gpu-20261206-01.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-gpu-20261206-02.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-gpu-20261206-03.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-gpu-20261206-04.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-gpu-20261206-05.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-gpu-20261206-06.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-gpu-20261208-07.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-gpu-20261208-08.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-gpu-20261208-09.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-gpu-20261208-10.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-gpu-20261208-11.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-gpu-20261208-12.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-gpu-20261209-01.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-gpu-20261210-03.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-gpu-20261210-05.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-gpu-20261210-06.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 6,
+    "file_state": "enabled",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-gpu-handoff-20261210-07.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 5,
+    "file_state": "enabled",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-infrastructure-recovery-20261209-02.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 5,
+    "file_state": "disabled",
+    "load": null,
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-infrastructure-recovery-20261210-02.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 5,
+    "file_state": "disabled",
+    "load": null,
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-infrastructure-recovery-20261210-03.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 5,
+    "file_state": "disabled",
+    "load": null,
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-infrastructure-recovery-20261210-04.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 6,
+    "file_state": "disabled",
+    "load": null,
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-infrastructure-recovery-20261210-05.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 6,
+    "file_state": "disabled",
+    "load": null,
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-infrastructure-recovery-20261210-06.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 6,
+    "file_state": "disabled",
+    "load": null,
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-infrastructure-recovery-20261210-07.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 6,
+    "file_state": "disabled",
+    "load": null,
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-infrastructure-recovery-20261210-08.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 6,
+    "file_state": "disabled",
+    "load": null,
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-infrastructure-recovery-20261210-09.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 7,
+    "file_state": "disabled",
+    "load": null,
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-infrastructure-recovery-20261211-11.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 7,
+    "file_state": "disabled",
+    "load": null,
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-infrastructure-recovery-20261211-13.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 7,
+    "file_state": "disabled",
+    "load": null,
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-infrastructure-recovery-20261211-15.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 7,
+    "file_state": "disabled",
+    "load": null,
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-infrastructure-recovery-20261211-17.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 15,
+    "file_state": "enabled",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-infrastructure-recovery-20261211-19.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 5,
+    "file_state": "static",
+    "load": null,
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-infrastructure-recovery-20261211-20.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 6,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-intake-qualification-20261208-10-r1.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 6,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-intake-qualification-20261208-10-r2.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 6,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-intake-qualification-20261208-10-r3.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 6,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-intake-qualification-20261208-10.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 7,
+    "file_state": "enabled",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-ll-trace-rollforward-20261210-08.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 7,
+    "file_state": "enabled",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-open-findings-rollforward-20261211-10.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 5,
+    "file_state": "enabled",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-packet-recovery-20261210-01.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-qualified-retry-20261205-18.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-qwen-ll-delivery-qualification-20261208.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 5,
+    "file_state": "static",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-qwen-mtp3-qualification.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 1,
+    "file_state": "enabled",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-qwen-mtp3-qualification.timer",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 9,
+    "file_state": "static",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-remote-observer.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 1,
+    "file_state": "enabled",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-remote-observer.timer",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 19,
+    "file_state": "static",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe3-bounded-reservation-20261211.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 1,
+    "file_state": "enabled",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe3-bounded-reservation-20261211.timer",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe3-fabro-20261211.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe3-qualification-window-20261211-r2.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe3-qualification-window-20261211-r3.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 5,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe3-qualification-window-20261211-r4.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe3-qualification-window-20261211.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 36,
+    "file_state": "static",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe3-qualified-admission-20261211.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 1,
+    "file_state": "enabled",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe3-qualified-admission-20261211.timer",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 9,
+    "file_state": "static",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe3-qualified-worker-20261211.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 1,
+    "file_state": null,
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge.slice",
+    "would_be_allowed_once_created": 0
+   }
+  ],
+  "waiver_roots": [
+   {
+    "exists": true,
+    "is_dir": true,
+    "mode": "0o2700",
+    "owner": "<forge-c account>",
+    "owner_is_self": true,
+    "private": true,
+    "root": "/mnt/data/forge-c-cpu-qualification",
+    "setgid": true
+   },
+   {
+    "exists": true,
+    "is_dir": true,
+    "mode": "0o2700",
+    "owner": "<forge-c account>",
+    "owner_is_self": true,
+    "private": true,
+    "root": "/mnt/data/forge-c-egm-qualification-20261218",
+    "setgid": true
+   }
+  ]
+ },
+ "note": "The one unit flagged as found is a transient unit left by the PR #60 test run of 2026-12-19 (fixture paths under the qualification base's scratch/mode0700-tests); every path it names is a test fixture. Named as a qualification unit, P0 passes.",
+ "with_the_test_unit_named_qualification": {
+  "counts": {
+   "allowed": 5,
+   "bases": 957,
+   "loaded": 132,
+   "unit_files": 156,
+   "units": 158,
+   "would_be_allowed_once_created": 0
+  },
+  "failures": [],
+  "full_report_sha256": "2e6f37a6ed69fb19da7f9b749e4b31a81cd98a6b7646ce9427aac0db3b633c3a",
+  "qualification_units": [
+   "forge-swe3-preflight-114a2bd9596ca4c4d7c5032ac400c3ad3cbef8941d7f0e7bf25fdcb6da2843be-1.service"
+  ],
+  "result": "PASS",
+  "schema": "forge-c/w0-auth-base-check/2",
+  "units": [
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "static",
+    "load": null,
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-022-enable-defect-mode.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 1,
+    "file_state": "disabled",
+    "load": null,
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-022-enable-defect-mode.timer",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 10,
+    "file_state": "static",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": true,
+    "unit": "forge-022-maint-crash.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 1,
+    "file_state": "enabled",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-022-maint-crash.timer",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 8,
+    "file_state": "static",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-022-maint-defect.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 1,
+    "file_state": "enabled",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-022-maint-defect.timer",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 3,
+    "file_state": "static",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-022-maint-follow.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 1,
+    "file_state": "enabled",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-022-maint-follow.timer",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 17,
+    "file_state": "static",
+    "load": null,
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-afo-watchdog-014-<host>.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 1,
+    "file_state": "disabled",
+    "load": null,
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-afo-watchdog-014-<host>.timer",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 3,
+    "file_state": "linked",
+    "load": null,
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-aspice-expiry-20261028.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 63,
+    "file_state": "enabled",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-c-floor-swe1.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 2,
+    "file_state": "enabled",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-c-floor-tailnet.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 5,
+    "file_state": "static",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-c-model-exchanges.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 1,
+    "file_state": "enabled",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-c-model-exchanges.timer",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 7,
+    "file_state": "enabled",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-c-operator-chat.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 18,
+    "file_state": "disabled",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-conductor-local-<host>.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 1,
+    "file_state": "enabled",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-cpu-qualification.path",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 6,
+    "file_state": "static",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-cpu-qualification.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 1,
+    "file_state": "enabled",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-cpu-qualification.timer",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 9,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-cpu-qwen-mtp-comparison-20261216.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 9,
+    "file_state": "static",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-cre-observer.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 1,
+    "file_state": "enabled",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-cre-observer.timer",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "enabled",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-download-qwen38-q8.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 19,
+    "file_state": "static",
+    "load": null,
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-e2e-expiry-20261028.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 1,
+    "file_state": "disabled",
+    "load": null,
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-e2e-expiry-20261028.timer",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 5,
+    "file_state": "static",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-factory-kpis.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 1,
+    "file_state": "enabled",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-factory-kpis.timer",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "static",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-housekeeping.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 1,
+    "file_state": "enabled",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-housekeeping.timer",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 19,
+    "file_state": "static",
+    "load": null,
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-idr-m1-20261028.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 14,
+    "file_state": "enabled",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-line-conductor-local.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 10,
+    "file_state": "static",
+    "load": null,
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-line-progress-supervisor-local.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 9,
+    "file_state": "static",
+    "load": null,
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-line-provider-restore-local.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 8,
+    "file_state": "static",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-line-watchdog-local.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 1,
+    "file_state": "enabled",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-line-watchdog-local.timer",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 9,
+    "file_state": "static",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-model-log-kpis.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 1,
+    "file_state": "enabled",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-model-log-kpis.timer",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-npu-compat-userspace-20261216.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-npu-compat-userspace-final-20261216.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-npu-compat-userspace-resume-20261216.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-npu-prepare-pinned-sdk-20261216.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-npu-prepare-pinned-sdk-resume-20261216.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-openvino-npu-layout-minimum-qwen-20261216.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-openvino-npu-partial-layout-20261216.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 14,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-openvino-npu-real-weights-20261216.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-openvino-sdk-verifiable-ranges-20261216.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 6,
+    "file_state": "static",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-owner-autodeploy.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 1,
+    "file_state": "enabled",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-owner-autodeploy.timer",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "enabled",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-owner-guided-maintenance-followup.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 1,
+    "file_state": "static",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-qualification.slice",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 9,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-qwen-cpu-inspection-tuning-20261216.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 19,
+    "file_state": "static",
+    "load": null,
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-qwen-golive-20261028.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "enabled",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-qwen-mission-recorder.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 9,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-r23-readback-inspector-qualification-20261216.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 5,
+    "file_state": "static",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-stalled-recovery.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 1,
+    "file_state": "enabled",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-stalled-recovery.timer",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 1,
+    "file_state": null,
+    "load": "not-found",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-supervisor.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 3,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-swe3-capa361-qualification.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 3,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-swe3-capa363-qualification.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 9,
+    "file_state": "static",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-swe3-cpu-preflight.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 1,
+    "file_state": "enabled",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-swe3-cpu-preflight.timer",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 12,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-swe3-fast-forward-native-import-r21-shadow-bound.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 12,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-swe3-fast-forward-native-import-r21-shadow-copy.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 12,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-swe3-fast-forward-native-import-r21-shadow.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-swe3-native-progress-shadow-c392.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 5,
+    "bases": 8,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [
+     "/mnt/data/forge-c-egm-qualification-20261218"
+    ],
+    "production": false,
+    "unit": "forge-swe3-preflight-114a2bd9596ca4c4d7c5032ac400c3ad3cbef8941d7f0e7bf25fdcb6da2843be-1.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 9,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-swe3-qualify-capa370-v2.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 9,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-swe3-qualify-capa370.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-swe3-qualify-capa387.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-swe3-qualify-capa388.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-swe3-qualify-capa392.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-swe3-qualify-capa403.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-swe3-qualify-capa406.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 11,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-swe3-r20-capa360-deinit-recovery.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 5,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-swe3-r20-capa360-resume-check.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 12,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-swe3-r21-capa368-encoder-recovery.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 10,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-swe3-successor-shadow-from-r22-c396.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 10,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-swe3-successor-shadow-from-r22-c410-callback.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 7,
+    "file_state": "static",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-l52i-qwen-recovery-request.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 1,
+    "file_state": "enabled",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-l52i-qwen-recovery-request.timer",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 6,
+    "file_state": "static",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-l52p-qwen-recovery-request.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 1,
+    "file_state": "enabled",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-l52p-qwen-recovery-request.timer",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 7,
+    "file_state": "enabled",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-assumption-rework-rollforward-20261211-12.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 6,
+    "file_state": "disabled",
+    "load": null,
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-assumption-source-recovery-20261210-04.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 6,
+    "file_state": "disabled",
+    "load": null,
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-disposition-recovery-20261210-06.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 5,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-gpu-20261205-03.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-gpu-20261205-04.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-gpu-20261205-05.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-gpu-20261205-06.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-gpu-20261205-07.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-gpu-20261205-08.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-gpu-20261205-09.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-gpu-20261205-10.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-gpu-20261205-11.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-gpu-20261205-12.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-gpu-20261205-13.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-gpu-20261205-14.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-gpu-20261205-15.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-gpu-20261205-16.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-gpu-20261205-17.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-gpu-20261205-18.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-gpu-20261206-01.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-gpu-20261206-02.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-gpu-20261206-03.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-gpu-20261206-04.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-gpu-20261206-05.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-gpu-20261206-06.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-gpu-20261208-07.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-gpu-20261208-08.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-gpu-20261208-09.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-gpu-20261208-10.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-gpu-20261208-11.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-gpu-20261208-12.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-gpu-20261209-01.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-gpu-20261210-03.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-gpu-20261210-05.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-gpu-20261210-06.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 6,
+    "file_state": "enabled",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-gpu-handoff-20261210-07.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 5,
+    "file_state": "enabled",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-infrastructure-recovery-20261209-02.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 5,
+    "file_state": "disabled",
+    "load": null,
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-infrastructure-recovery-20261210-02.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 5,
+    "file_state": "disabled",
+    "load": null,
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-infrastructure-recovery-20261210-03.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 5,
+    "file_state": "disabled",
+    "load": null,
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-infrastructure-recovery-20261210-04.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 6,
+    "file_state": "disabled",
+    "load": null,
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-infrastructure-recovery-20261210-05.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 6,
+    "file_state": "disabled",
+    "load": null,
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-infrastructure-recovery-20261210-06.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 6,
+    "file_state": "disabled",
+    "load": null,
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-infrastructure-recovery-20261210-07.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 6,
+    "file_state": "disabled",
+    "load": null,
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-infrastructure-recovery-20261210-08.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 6,
+    "file_state": "disabled",
+    "load": null,
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-infrastructure-recovery-20261210-09.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 7,
+    "file_state": "disabled",
+    "load": null,
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-infrastructure-recovery-20261211-11.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 7,
+    "file_state": "disabled",
+    "load": null,
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-infrastructure-recovery-20261211-13.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 7,
+    "file_state": "disabled",
+    "load": null,
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-infrastructure-recovery-20261211-15.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 7,
+    "file_state": "disabled",
+    "load": null,
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-infrastructure-recovery-20261211-17.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 15,
+    "file_state": "enabled",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-infrastructure-recovery-20261211-19.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 5,
+    "file_state": "static",
+    "load": null,
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-infrastructure-recovery-20261211-20.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 6,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-intake-qualification-20261208-10-r1.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 6,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-intake-qualification-20261208-10-r2.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 6,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-intake-qualification-20261208-10-r3.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 6,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-intake-qualification-20261208-10.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 7,
+    "file_state": "enabled",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-ll-trace-rollforward-20261210-08.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 7,
+    "file_state": "enabled",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-open-findings-rollforward-20261211-10.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 5,
+    "file_state": "enabled",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-packet-recovery-20261210-01.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-qualified-retry-20261205-18.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-qwen-ll-delivery-qualification-20261208.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 5,
+    "file_state": "static",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-qwen-mtp3-qualification.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 1,
+    "file_state": "enabled",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-qwen-mtp3-qualification.timer",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 9,
+    "file_state": "static",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-remote-observer.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 1,
+    "file_state": "enabled",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe2-remote-observer.timer",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 19,
+    "file_state": "static",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe3-bounded-reservation-20261211.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 1,
+    "file_state": "enabled",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe3-bounded-reservation-20261211.timer",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe3-fabro-20261211.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe3-qualification-window-20261211-r2.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe3-qualification-window-20261211-r3.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 5,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe3-qualification-window-20261211-r4.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 4,
+    "file_state": "transient",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe3-qualification-window-20261211.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 36,
+    "file_state": "static",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe3-qualified-admission-20261211.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 1,
+    "file_state": "enabled",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe3-qualified-admission-20261211.timer",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 9,
+    "file_state": "static",
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge-tim-swe3-qualified-worker-20261211.service",
+    "would_be_allowed_once_created": 0
+   },
+   {
+    "allowed": 0,
+    "bases": 1,
+    "file_state": null,
+    "load": "loaded",
+    "names_waiver_root": [],
+    "production": false,
+    "unit": "forge.slice",
+    "would_be_allowed_once_created": 0
+   }
+  ],
+  "waiver_roots": [
+   {
+    "exists": true,
+    "is_dir": true,
+    "mode": "0o2700",
+    "owner": "<forge-c account>",
+    "owner_is_self": true,
+    "private": true,
+    "root": "/mnt/data/forge-c-cpu-qualification",
+    "setgid": true
+   },
+   {
+    "exists": true,
+    "is_dir": true,
+    "mode": "0o2700",
+    "owner": "<forge-c account>",
+    "owner_is_self": true,
+    "private": true,
+    "root": "/mnt/data/forge-c-egm-qualification-20261218",
+    "setgid": true
+   }
+  ]
+ }
+}

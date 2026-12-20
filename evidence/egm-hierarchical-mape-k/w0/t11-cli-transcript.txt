@@ -1,0 +1,27 @@
+# W0 T11 transcript, 2026-12-20T01:17:01+00:00; WAIVER_ROOTS=($TMP/root,) (private, 0700); policy flags off
+
+$ python -m forge_factory.afo.authz waive $TMP/root/auth/WAIVED-EXP001-T11.json
+rc=0
+{"waiver": "$TMP/root/auth/WAIVED-EXP001-T11.sig", "authorization_id": "WAIVED-EXP001-T11", "record_sha256": "15826548e496723f7285658fab67a2605c28ed9a8c55e863f5d2f02837fcfe34", "waiver_sha256": "6eaca726a5122507e347144d90129576905f56479c7130648ed645d43d359984", "basis": "OWNER_WAIVER"}
+
+# WAIVED-EXP001-T11.sig: mode 0o400, nlink 1; body bytes:
+{"authorization_id":"WAIVED-EXP001-T11","quote":"Forget about signatures, I never requested that, move on from now on without it","record_sha256":"15826548e496723f7285658fab67a2605c28ed9a8c55e863f5d2f02837fcfe34","schema":"forge-c/afo-owner-waiver/1","waiver":"OWNER_WAIVER_2026-12-19"}
+
+$ python -m forge_factory.afo.authz verify $TMP/root/auth/WAIVED-EXP001-T11.json --mode PILOT
+rc=0
+{"allow": true, "code": "AUTH_OK_OWNER_WAIVER", "reason": "OWNER_WAIVER_2026-12-19", "authorization_id": "WAIVED-EXP001-T11"}
+
+$ python -m forge_factory.afo.authz verify $TMP/root/auth/WAIVED-EXP001-T11.json --mode PILOT --action recover_workorder
+rc=0
+{"allow": true, "code": "AUTH_OK_OWNER_WAIVER", "reason": "OWNER_WAIVER_2026-12-19", "authorization_id": "WAIVED-EXP001-T11"}
+
+# rev 3.1 note: the CLI carries no request, so an order-bound action has no order_id (row 13):
+$ python -m forge_factory.afo.authz verify $TMP/root/auth/WAIVED-EXP001-T11.json --mode PILOT --action launch_workorder
+rc=1
+{"allow": false, "code": "AUTH_WAIVER_REQUEST_UNSCOPED", "reason": "launch_workorder without order_id", "authorization_id": "WAIVED-EXP001-T11"}
+
+$ python -m forge_factory.afo.authz waive $TMP/root/auth/OWNER-T11.json
+rc=1
+{"refused": "WAIVE_APPROVER_NOT_WAIVER", "reason": "owner"}
+
+# OWNER-T11.sig written: False

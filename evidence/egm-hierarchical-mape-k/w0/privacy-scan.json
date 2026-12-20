@@ -1,0 +1,13 @@
+{
+ "files_checked": 3,
+ "hits": [],
+ "patterns": [
+  "ipv4",
+  "/home paths",
+  "email addresses",
+  "private key markers",
+  "provider token markers",
+  "host and account names on the denylist"
+ ],
+ "result": "PASS"
+}
