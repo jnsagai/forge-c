@@ -92,5 +92,10 @@ def test_guard_only_requires_exact_selected_condition():
         row[field] = row[field].replace(alias, canonical)
     guard_issue = issues[1:]
     assert design.bound_amendment_source_aliases(op, code, draft, guard_issue)
+    oracle = row["oracle"]
+    for ambiguous in ("== 1 + 1", "== 1 or OTHER", "== 1 and not OTHER"):
+        row["oracle"] = oracle.replace("== 1", ambiguous)
+        assert design.bound_amendment_source_aliases(op, code, draft, guard_issue) is None
+    row["oracle"] = oracle
     row["condition"] = row["condition"].replace("== 1", "is defined")
     assert design.bound_amendment_source_aliases(op, code, draft, guard_issue) is None

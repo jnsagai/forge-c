@@ -2421,8 +2421,9 @@ def bound_amendment_source_aliases(operation, code, draft, issues):
             return True
         name = re.escape(spelling)
         return (C_IDENTIFIER.findall(row["oracle"]).count(spelling) == 1
-                and re.match(rf"In a build with {name}\s*(?:==\s*1|is\s+defined\s+as\s+1)\b",
-                             row["oracle"]) is not None)
+                and not re.search(r"\bor\b|\|\||\bunless\b|\bnot\b", row["oracle"], re.I)
+                and re.match(rf"In a build with {name}\s*(?:==\s*1|is\s+defined\s+as\s+1)"
+                             r"\s+(?:assert|observe|call|invoke)\b", row["oracle"]) is not None)
 
     bindings = {alias: exact for alias, exact in operation_macro_bindings(source, issues).items()
                 if (re.fullmatch(r"USE_(?:HAL|LL)_[A-Z0-9_]+_REGISTER_CALLBACKS", exact)
