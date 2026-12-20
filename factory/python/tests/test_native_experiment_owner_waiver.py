@@ -11,6 +11,7 @@ import hashlib
 import json
 import os
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import pytest
 import yaml
@@ -222,13 +223,24 @@ def test_t23_private_product_grant_cpu_only(native_package, monkeypatch):  # noq
 
 
 def test_t23_root_outside_the_waiver_roots_parks_but_never_claims(native_package, monkeypatch):  # noqa: F811
-    """Decision 12, at the authority layer. Deviations from the W0 text (reported): the fixture's private root is
-    `pkg.root`, not `pkg.product`; and `validate_prepared_launch` cannot pass for a waived package of this fixture,
-    because its order is prepared for the GPU profile and `_prepared_files` requires `order["profile"] ==
-    envelope["model_profile"]`, which a waiver forces to "cpu". So the parked-intake half is shown with the same
-    staged product check `validate_prepared_launch` runs (`_product_window` over a `_Snapshot` of the real root), and
-    the claim half with the real-root `policy.load` that `_prepared_worker_authority` runs (`:828-834`)."""
+    """Decision 12, at the authority layer (W0 rev 3.1 note, review option (a)).
+
+    Parked intake: the staged product check that `validate_prepared_launch` runs (`_product_window` over a
+    `_Snapshot` of the real root) allows the staged copy with `WAIVER_ROOTS = ()`. `validate_prepared_launch` itself
+    cannot pass for a waived package of this fixture: its order is prepared for the GPU profile, and a waiver forces
+    the envelope's model profile to "cpu".
+
+    Claim and dispatch: `claim_prepared_launch` and `prepare_private_dispatch` both enter `_prepared_worker_authority`,
+    which reloads the policy at the real root and requires `authorization_id == worker_grant`. Only the parked-intake
+    verifier `_prepared_launch_authority` is stubbed (it is the part covered above); the cohort join right after the
+    check is replaced by a sentinel. Outside the roots both calls refuse with exactly
+    `PRIVATE_PREPARED_AUTHORITY_CHANGED`, before the sentinel; inside the roots (positive control) both pass the check
+    and reach the sentinel with the waived PILOT policy."""
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+
     from forge_factory.afo import private_prepared_launch as ppl
+    from forge_factory.lrtx import swe3_preflight_cohort as cohort
 
     pkg = native_package
     _rewaive(pkg, monkeypatch)
@@ -256,11 +268,36 @@ def test_t23_root_outside_the_waiver_roots_parks_but_never_claims(native_package
     outside = policy.load(authority / "afo.yaml", auth_base=authority, allowed_signers=authority / "allowed-signers")
     assert outside.mode == "OBSERVE_ONLY" and outside.authorization_id is None  # real root: refused
     assert outside.issues[0].startswith("MODE_PILOT_NOT_AUTHORIZED:AUTH_WAIVER_BASE_NOT_ALLOWED")
+
+    class Reached(Exception):
+        pass
+
+    parked_calls, reached = [], []
+
+    @contextmanager
+    def parked(root, source, envelope, *, snapshot=None):
+        parked_calls.append(Path(root))
+        yield SimpleNamespace(witness_required=False), None, lambda: (0, 1), 1
+
+    def cohort_authority(effective, directory, policy_path, grant):
+        reached.append((effective.mode, effective.authorization_id, effective.auth_code, grant))
+        raise Reached
+
+    monkeypatch.setattr(ppl, "_prepared_launch_authority", parked)
+    monkeypatch.setattr(cohort, "CohortAuthority", cohort_authority)
+    monkeypatch.delenv("FORGE_DURABLE_AUTONOMY", raising=False)
     before = _tree(pkg.root)
-    for call in (ppl.claim_prepared_launch, ppl.prepare_private_dispatch):
+    calls = (ppl.claim_prepared_launch, ppl.prepare_private_dispatch)
+    for call in calls:
         with pytest.raises(Refused) as exc:
             call(pkg.root, REPO_ROOT, pkg.request, worker_grant)
-        assert exc.value.code.startswith("PRIVATE_PREPARED_"), (call.__name__, exc.value)
+        assert exc.value.code == "PRIVATE_PREPARED_AUTHORITY_CHANGED", (call.__name__, exc.value)
+    assert reached == [] and parked_calls == [pkg.root, pkg.root]
+    monkeypatch.setattr(authz, "WAIVER_ROOTS", (pkg.root,))  # positive control
+    for call in calls:
+        with pytest.raises(Reached):
+            call(pkg.root, REPO_ROOT, pkg.request, worker_grant)
+    assert reached == [("PILOT", worker_grant, "AUTH_OK_OWNER_WAIVER", worker_grant)] * 2
     assert _tree(pkg.root) == before
 
 

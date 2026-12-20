@@ -136,14 +136,30 @@ def cpu_profile_present() -> bool:
         return False
 
 
+def waiver_root_private(root) -> Path | None:
+    """A waiver root counts only while it exists and resolves to a directory owned by this uid with no group or other
+    permission bits (W0 rev 3.1: the parent `/mnt/data` is group-writable, so another account could create or swap
+    in a root of its own). Returns the resolved root, or None."""
+    try:
+        real = Path(root).resolve(strict=True)
+        info = os.stat(real)
+    except (OSError, RuntimeError, ValueError):
+        return None
+    if stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid() and not info.st_mode & 0o077:
+        return real
+    return None
+
+
 def waiver_base_allowed(base) -> bool:
-    """ADR-DA-028 positive rule: below WAIVER_ROOTS, or a private staged copy directly in the temp dir; the base is
-    resolved first, so a symlink that escapes is judged by its target. Never inside the checkout's config/."""
+    """ADR-DA-028 positive rule: below a private WAIVER_ROOTS entry, or a private staged copy directly in the temp
+    dir; the base is resolved first, so a symlink that escapes is judged by its target. Never inside the checkout's
+    config/."""
     try:
         real = Path(base).resolve(strict=True)
         if real.is_relative_to((REPO_ROOT / "config").resolve()):
             return False
-        if any(real.is_relative_to(Path(root).resolve()) for root in WAIVER_ROOTS):
+        roots = [root for root in map(waiver_root_private, WAIVER_ROOTS) if root is not None]
+        if any(real.is_relative_to(root) for root in roots):
             return True
         info = os.stat(real)
         return (real.parent == Path(tempfile.gettempdir()).resolve() and real.name.startswith(WAIVER_STAGE_PREFIXES)

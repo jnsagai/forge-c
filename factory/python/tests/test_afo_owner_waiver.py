@@ -545,6 +545,38 @@ def test_t9_waived_records_are_read_only_below_the_allowlisted_bases(env, monkey
     assert authz.waiver_base_allowed(staged_tmp / "forge-private-launch-verification-x") is False
 
 
+
+def test_t9_a_root_counts_only_while_it_is_private_and_ours(env, monkeypatch):
+    """W0 rev 3.1 (review item 2): the roots' parent is group-writable on the host, so a root must exist, resolve to
+    a directory owned by this uid and carry no group/other bits; otherwise nothing below it is allowed."""
+    rec = record(env, SHA_FIXTURE)
+    put(env, rec)
+    assert authz.waiver_root_private(env.root) == env.root.resolve()
+    assert check(env, rec).code == "AUTH_OK_OWNER_WAIVER"
+    for mode in (0o750, 0o705, 0o701, 0o770):  # loose mode: any group/other bit
+        env.root.chmod(mode)
+        assert authz.waiver_root_private(env.root) is None
+        assert authz.waiver_base_allowed(env.auth) is False
+        assert check(env, rec).code == "AUTH_WAIVER_BASE_NOT_ALLOWED"
+    env.root.chmod(0o700)
+    assert check(env, rec).code == "AUTH_OK_OWNER_WAIVER"
+    real_getuid = os.getuid
+    monkeypatch.setattr(authz.os, "getuid", lambda: real_getuid() + 1)  # wrong owner
+    assert authz.waiver_root_private(env.root) is None and authz.waiver_base_allowed(env.auth) is False
+    monkeypatch.setattr(authz.os, "getuid", real_getuid)
+    missing = env.tmp / "absent-root"
+    monkeypatch.setattr(authz, "WAIVER_ROOTS", (missing, env.root))  # a missing root is skipped, not trusted
+    assert authz.waiver_root_private(missing) is None and authz.waiver_base_allowed(env.auth) is True
+    monkeypatch.setattr(authz, "WAIVER_ROOTS", (missing,))
+    assert authz.waiver_base_allowed(env.auth) is False
+    plain = env.tmp / "plain-file"
+    plain.write_text("x")
+    plain.chmod(0o600)
+    assert authz.waiver_root_private(plain) is None  # not a directory
+    swapped = env.tmp / "swapped"
+    swapped.symlink_to(env.root)  # a root that is a link is judged by its private target
+    assert authz.waiver_root_private(swapped) == env.root.resolve()
+
 # ------------------------------------------------------------------------------------------------------ T10
 def test_t10_the_model_allowlist_depends_on_the_cpu_profile(env, monkeypatch):
     real = authz.CPU_PROFILE

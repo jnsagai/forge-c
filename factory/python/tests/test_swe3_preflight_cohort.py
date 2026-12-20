@@ -122,8 +122,7 @@ def create_case(tmp_path, monkeypatch):
         grant_path = auth_dir / f"{ref}.json"
         _write(grant_path, canonical_json(grant))
         if waived:
-            authz.waive(grant_path)
-            (auth_dir / f"{ref}.sig").chmod(0o600)  # the cohort's custody mode, as for the signed grant
+            authz.waive(grant_path)  # the waived .sig stays 0o400, as `authz waive` leaves it in production
         else:
             authz.sign(grant_path, key).chmod(0o600)
         effective = policy.load(afo_path, auth_base=auth_dir, allowed_signers=signers)
