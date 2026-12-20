@@ -131,3 +131,46 @@ def test_dry_run_cli_and_disabled_stages(tmp_path, capsys, monkeypatch):
         with pytest.raises(SystemExit, match=f"EXP001_STAGE_NOT_ENABLED:{stage}"):
             X.main([stage, "--root", str(stage_root)], checkout=lambda source, commit, calls=calls: calls.append(commit))
         assert calls == ["a" * 40]  # the checkout ran first (B3), then the gate refused (B1)
+
+def test_interpreter_binding_rechecks_both_identities(tmp_path, monkeypatch):
+    from forge_factory.afo.durable import Refused
+    rp = str(tmp_path / "rp")
+    revisions = {sys.executable: "a" * 64, rp: "b" * 64}
+    calls = []
+
+    def identity(command):
+        calls.append(command)
+        return {"path": command, "sha256": revisions[command], "distributions": []}
+
+    monkeypatch.setattr(X, "interpreter_identity", identity)
+    with pytest.raises(Refused, match="INTERPRETER_BINDING_MISSING"):
+        X.bind_replay_interpreters(tmp_path, rp)
+    first = X.bind_replay_interpreters(tmp_path, rp, initial=True)
+    assert X.bind_replay_interpreters(tmp_path, rp) == first
+    assert calls[-2:] == [sys.executable, rp]
+    revisions[rp] = "c" * 64
+    with pytest.raises(Refused, match="INTERPRETER_BINDING_CHANGED"):
+        X.bind_replay_interpreters(tmp_path, rp)
+    revisions[rp], revisions[sys.executable] = "b" * 64, "d" * 64
+    with pytest.raises(Refused, match="INTERPRETER_BINDING_CHANGED"):
+        X.bind_replay_interpreters(tmp_path, rp)
+
+
+def test_stage_harness_requires_identity_binding_before_subprocess(tmp_path, monkeypatch):
+    from forge_factory.afo.durable import Refused
+    monkeypatch.setattr(X, "_STAGE_ACTIVE", True)
+    monkeypatch.setattr(X.subprocess, "run", lambda *a, **k: pytest.fail("unbound harness executed"))
+    with pytest.raises(Refused, match="INTERPRETER_BINDING_MISSING"):
+        X.run_harness(sys.executable, tmp_path, "a" * 40, {}, pycache=tmp_path / "pycache",
+                      state=tmp_path / "state", protected=[], writable=[])
+
+def test_stage_harness_identity_drift_stops_entire_stage(tmp_path, monkeypatch):
+    from forge_factory.afo.durable import Refused
+    monkeypatch.setattr(X, "_STAGE_ACTIVE", True)
+    def drift(*a, **k):
+        raise Refused("INTERPRETER_BINDING_CHANGED")
+    monkeypatch.setattr(X, "bind_replay_interpreters", drift)
+    monkeypatch.setattr(X.subprocess, "run", lambda *a, **k: pytest.fail("changed interpreter executed"))
+    with pytest.raises(X.StageStop, match="INTERPRETER_BINDING_CHANGED"):
+        X.run_harness(sys.executable, tmp_path, "a" * 40, {}, pycache=tmp_path / "pycache",
+                      state=tmp_path / "state", protected=[], writable=[], interpreter_root=tmp_path)

@@ -310,13 +310,14 @@ def test_m0_start_guard_precedes_worker_load(tmp_path, monkeypatch):
     monkeypatch.setattr(X, "replay_clients", lambda workers: None)
     monkeypatch.setattr(X, "production_monitor", lambda *args: None)
     monkeypatch.setattr(X, "approved_variant_record", lambda *args: {})
+    monkeypatch.setattr(X, "bind_replay_interpreters", lambda *args, **kwargs: {})
     monkeypatch.setattr(X, "unit_cgroup", lambda: tmp_path)
     monkeypatch.setattr(X, "PreSendGuard", Guard)
     with pytest.raises(Refused, match="START_GUARD_REFUSED"):
         asyncio.run(X._m0_async(tmp_path, 1, {"state": str(tmp_path), "lane": str(tmp_path), "orders": ["fixture-24"], "preseal_order": "fixture-24",
             "t0": "2026-01-01T00:00:00Z", "variants": {"fixture-24": ["/fixture", "a" * 40]},
             "variant_record": "/fixture/record.json", "variant_record_sha256": "b" * 64,
-            "variant_appendix": "/fixture/appendix.md"}))
+            "variant_appendix": "/fixture/appendix.md", "rp_py": "/fixture/python"}))
     assert events == ["preflight"]
 
 
@@ -380,6 +381,7 @@ def test_m0_samples_while_workers_load_and_checks_before_rebuild(tmp_path, monke
     monkeypatch.setattr(X, "replay_workers", lambda root: Workers())
     monkeypatch.setattr(X, "replay_clients", lambda workers: None)
     monkeypatch.setattr(X, "approved_variant_record", lambda *args: {})
+    monkeypatch.setattr(X, "bind_replay_interpreters", lambda *args, **kwargs: {})
     monkeypatch.setattr(X, "unit_cgroup", lambda: tmp_path)
     monkeypatch.setattr(X, "PreSendGuard", Guard)
     monkeypatch.setattr(X, "start_lifetime", lifetime)

@@ -2051,8 +2051,18 @@ print(json.dumps({"rebuild_author": rebuild_author, "rebuild_inspector": rebuild
 
 
 def run_harness(rp_py: str, clone: Path, revision: str, job: dict, *, pycache: Path, state: Path,
-                protected: list[str], writable: list[str], timeout: int = 1800) -> dict:
+                protected: list[str], writable: list[str], timeout: int = 1800,
+                interpreter_root: Path | None = None) -> dict:
     """Run one harness job in a minimal environment (EXP-D20); cwd is an empty directory, never a source tree."""
+    if _STAGE_ACTIVE and interpreter_root is None:
+        raise Refused("INTERPRETER_BINDING_MISSING")
+    if interpreter_root is not None:
+        try:
+            bind_replay_interpreters(interpreter_root, rp_py)
+        except Refused as exc:
+            if _STAGE_ACTIVE:
+                raise StageStop(exc.code) from None
+            raise
     if pycache.exists() and any(pycache.iterdir()):
         raise Refused("RP_PYCACHE_NOT_EMPTY")
     # B5: `-s` drops the user site, but PYTHONPATH (the clone) is searched for sitecustomize/usercustomize, which
@@ -2101,6 +2111,24 @@ def interpreter_identity(python: str) -> dict:
     exe = Path(data["exe"]).resolve(strict=True)
     return {"path": str(exe), "sha256": hashlib.sha256(_read_production(exe, 512 * 1024 * 1024)).hexdigest(),
             "distributions": data["dists"]}
+
+
+def bind_replay_interpreters(root: Path, rp_py: str, *, initial: bool = False) -> dict:
+    """Freeze and recheck both approved interpreter identities, including the invoked venv paths."""
+    if not Path(rp_py).is_absolute() or not Path(sys.executable).is_absolute():
+        raise Refused("INTERPRETER_PATH_INVALID")
+    actual = {"schema": "forge-c/exp001-interpreters/1",
+              "driver": {"command": sys.executable, **interpreter_identity(sys.executable)},
+              "rp": {"command": rp_py, **interpreter_identity(rp_py)}}
+    target = Path(root) / "run/interpreters.json"
+    if target.exists() or target.is_symlink():
+        if _read_json(target) != actual:
+            raise Refused("INTERPRETER_BINDING_CHANGED")
+    elif initial:
+        immutable_json(target, actual)
+    else:
+        raise Refused("INTERPRETER_BINDING_MISSING")
+    return actual
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -2722,7 +2750,7 @@ def run_m0(root: Path, order: str, *, lane: Path, state: Path, rp_py: str, varia
         with work():
             return (harness or run_harness)(rp_py, clone, revision, job, pycache=root / f"pycache/m0-{count[0]}",
                                             state=root / "rp-state", protected=[str(lane), str(state)],
-                                            writable=[str(root)])
+                                            writable=[str(root)], interpreter_root=root if _STAGE_ACTIVE else None)
 
     first = True
     for row in rows:
@@ -2817,6 +2845,9 @@ async def _m0_async(root: Path, k: int, config: dict) -> None:
         raise Refused("R4_VARIANT_APPROVAL_INVALID")
     variant_record = approved_variant_record(Path(config["variant_record"]), config["variant_record_sha256"],
                                              Path(config["variant_appendix"]))
+    interpreters = bind_replay_interpreters(root, config["rp_py"], initial=k == 1)
+    immutable_json(root / "run/interpreter-lifetimes" / f"{k}.json",
+                   {"lifetime": k, "interpreters_sha256": digest(interpreters)})
     workers = replay_workers(root)
     clients = replay_clients(workers)
     # A retired/relaunched lifetime has no proof that its predecessor's idle window remained uninterrupted.
