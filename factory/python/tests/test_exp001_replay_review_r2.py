@@ -41,6 +41,9 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
     if design.get("dir_fd"):
         fd = os.open(design["dir_fd"], os.O_RDONLY)
         os.mkdir("made-by-dir-fd", dir_fd=fd)
+    if design.get("mkdir"):
+        os.mkdir(design["mkdir"])
+        os.rename(design["mkdir"], design["mkdir"] + "-renamed")
     if design.get("relative"):
         os.chdir(design["relative"])
         open("relative.txt", "w").write("x")
@@ -101,6 +104,12 @@ def test_r1_dir_fd_and_relative_writing_opens_are_refused(tmp_path):
     assert not (data / "made-by-dir-fd").exists()
     assert "EXP001_HARNESS_WRITE_REFUSED:relative path" in harness({"relative": str(data)})
     assert not (data / "relative.txt").exists()
+
+
+def test_r1_ordinary_mutations_inside_writable_still_run(tmp_path):
+    root, data, harness = _escape_rp(tmp_path)
+    detail = harness({"mkdir": str(root / "made")})  # no dir_fd: CPython audits it as -1
+    assert "REFUSED" not in detail and (root / "made-renamed").is_dir()
 
 
 def test_r1_mutation_table_covers_every_path_argument():

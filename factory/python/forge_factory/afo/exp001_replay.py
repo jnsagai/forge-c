@@ -1766,7 +1766,8 @@ def _guard(event, args):
         # review R1: every path the call changes (rename/replace and link: source and destination; symlink: the
         # link path), and no dir_fd, which would make a relative path name another directory
         for index in MUTATIONS[event]["dir_fd"]:
-            if len(args) > index and args[index] is not None:
+            # CPython reports an absent dir_fd as -1 (None for shutil.rmtree); the real r24 Rp run showed it
+            if len(args) > index and args[index] not in (None, -1):
                 raise PermissionError("EXP001_HARNESS_MUTATION_REFUSED:" + event + ":dir_fd")
         for index in MUTATIONS[event]["paths"]:
             path = args[index] if len(args) > index else None
