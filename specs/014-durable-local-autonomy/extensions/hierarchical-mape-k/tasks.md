@@ -37,7 +37,7 @@ The [approved retrospective amendment](exp001-request-replay-retrospective.md) a
 
 | Increment | Requirements | Work and completion evidence | Status |
 | --- | --- | --- | --- |
-| HM-T07-D29-1 | D29-R1–R4 | Fixed cohort and immutable registered variant, exact Git chronology and per-order terminal evidence; active acquisition, resume, mismatch, interruption and cross-mode regression | PLANNED |
+| HM-T07-D29-1 | D29-R1–R4 | Fixed cohort and immutable registered variant, exact Git chronology and per-order terminal evidence; active acquisition, resume, mismatch, interruption and cross-mode regression | [Model-free qualification and actual variant binding PASS](../../../../evidence/egm-hierarchical-mape-k/exp001-replay/retrospective-freeze-qualification.md) |
 | HM-T07-D29-2 | D29-R2/R4/R5 | Build the sealed sample from frozen evidence, bind per-order M0, H9 and hold receipt provenance; verify cap, deadline, digest/nonce and allocation, failure result and grant binding | PLANNED |
 | HM-T07-D29-3 | D29-R5 | Compose stage runners, private profile CRE change and pinned CPU runtime qualification; independent matched-arm authority, scorer parity, pacing, lifecycle and resource guard tests | PLANNED |
 | HM-T07-D29-4 | D29-R5/R6 | Execute registered retrospective cohort on CPU, account for all outcomes and publish independently reviewed result and limitations | NOT_RUN |

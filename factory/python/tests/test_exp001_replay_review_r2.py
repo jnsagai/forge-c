@@ -582,7 +582,18 @@ def test_m0_checks_variant_before_reading_population(tmp_path, monkeypatch):
     record["approval"] = {"date": (when - timedelta(seconds=1)).isoformat()}
     cutoff = when + timedelta(seconds=1)
     assert X.verify_variant_binding(record, "WO-FIXTURE-24", repo, baseline, candidate, cutoff=cutoff) == verified
+    registration = {"registered_at": cutoff.isoformat().replace("+00:00", "Z"),
+                    "revisions": {"WO-FIXTURE-24": {"rp": baseline, "rv": candidate}}}
+    # The renewed approval binds the variant before acquisition even when the original approval was date-only.
+    record["approval"]["date"] = when.date().isoformat()
+    assert X.verify_variant_binding(record, "WO-FIXTURE-24", repo, baseline, candidate, registration=registration) == verified
+    late = {**registration, "registered_at": when.isoformat().replace("+00:00", "Z")}
+    with pytest.raises(Refused, match="R4_VARIANT_COMMIT_TIME_INVALID"):
+        X.verify_variant_binding(record, "WO-FIXTURE-24", repo, baseline, candidate, registration=late)
+    record["approval"]["date"] = (when - timedelta(seconds=1)).isoformat()
     record["rv_recipe"]["author_and_committer_date"] = (when - timedelta(seconds=2)).isoformat()
+    with pytest.raises(Refused, match="R4_VARIANT_COMMIT_TIME_MISMATCH"):
+        X.verify_variant_binding(record, "WO-FIXTURE-24", repo, baseline, candidate, registration=registration)
     with pytest.raises(Refused, match="R4_VARIANT_COMMIT_TIME_MISMATCH"):
         X.verify_variant_binding(record, "WO-FIXTURE-24", repo, baseline, candidate, cutoff=cutoff)
     bad = RB.commit_tree(repo, {"unrelated.txt": "extra change"}, "forbidden unrelated change")

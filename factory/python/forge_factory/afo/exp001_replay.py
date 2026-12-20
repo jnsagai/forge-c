@@ -424,14 +424,34 @@ def read_frozen_manifest(root: Path, *, verify_objects: bool = True) -> dict:
     folder = Path(root) / "frozen-inputs"
     manifest = read_frozen_record(folder / "manifest.json", 64 * 1024 * 1024)
     attempt = read_frozen_record(folder / "attempt.json", MAX_RECORD)
-    if (manifest.get("schema") != "forge-c/exp001-population-freeze/1"
-            or attempt.get("schema") != "forge-c/exp001-population-attempt/1"
+    version = "2" if manifest.get("mode") == "RETROSPECTIVE" else "1"
+    if (manifest.get("schema") != f"forge-c/exp001-population-freeze/{version}"
+            or attempt.get("schema") != f"forge-c/exp001-population-attempt/{version}"
             or manifest.get("attempt_seal") != attempt["seal"]
             or any(manifest.get(key) != value for key, value in attempt.items() if key not in ("schema", "seal"))
             or set(manifest.get("entries", {})) != set(manifest.get("orders", []))):
         raise Refused("POPULATION_FREEZE_BINDING_CHANGED")
+    if version == "2":
+        attempt_keys = {"schema", "seal", "orders", "preseal_order", "freeze_started", "variant_record_sha256",
+                        "mode", "registration_sha256", "registration_seal", "historical_cutoffs",
+                        "status_sha256_by_order"}
+        if (set(attempt) != attempt_keys or set(manifest) != attempt_keys | {"attempt_seal", "entries"}
+                or {key: value for key, value in attempt.items() if key not in ("schema", "seal")}
+                != {key: value for key, value in manifest.items()
+                    if key not in ("schema", "seal", "attempt_seal", "entries")}):
+            raise Refused("POPULATION_FREEZE_BINDING_CHANGED")
     if verify_objects:
-        frozen_object(root, manifest["status_sha256"])
+        if version == "2":
+            statuses = manifest.get("status_sha256_by_order", {})
+            if set(statuses) != set(manifest["orders"]) or set(manifest["historical_cutoffs"]) != set(statuses):
+                raise Refused("POPULATION_FREEZE_BINDING_CHANGED")
+            for order, sha in statuses.items():
+                status = json.loads(frozen_object(root, sha))
+                if (status.get("work_order") != order or
+                        {"state": status.get("state"), "at": status.get("at")} != manifest["historical_cutoffs"][order]):
+                    raise Refused("POPULATION_FREEZE_BINDING_CHANGED")
+        else:
+            frozen_object(root, manifest["status_sha256"])
         for entries in manifest["entries"].values():
             if set(entries) != {"captures", "notes", "inspection_receipts"}:
                 raise Refused("POPULATION_FREEZE_BINDING_CHANGED")
@@ -441,6 +461,42 @@ def read_frozen_manifest(root: Path, *, verify_objects: bool = True) -> dict:
                         continue
                     frozen_object(root, row["sha256"])
     return manifest
+
+
+RETROSPECTIVE_REGISTRATION_SCHEMA = "forge-c/exp001-retrospective-registration/1"
+
+
+def approved_retrospective_registration(root: Path, expected_sha256: str) -> dict:
+    """Load the single private registration against the reviewed, source-controlled cohort."""
+    path = Path(root) / "run/retrospective-registration.json"
+    registration = read_frozen_record(path, MAX_RECORD)
+    repository = Path(__file__).resolve().parents[4]
+    evidence = repository / "evidence/egm-hierarchical-mape-k/exp001-replay/retrospective-review.json"
+    protocol = repository / "specs/014-durable-local-autonomy/extensions/hierarchical-mape-k/exp001-request-replay-retrospective.md"
+    review_raw = _read_production(evidence)
+    review = json.loads(review_raw)
+    cohort = review["approved_cohort"]
+    expected = {
+        "schema": RETROSPECTIVE_REGISTRATION_SCHEMA, "mode": "RETROSPECTIVE",
+        "protocol_sha256": hashlib.sha256(_read_production(protocol)).hexdigest(),
+        "owner_approval_ref": review["approval_ref"],
+        "independent_review_sha256": hashlib.sha256(review_raw).hexdigest(),
+        **cohort,
+    }
+    if (review["protocol_sha256"] != expected["protocol_sha256"]
+            or review["review"]["rounds"][-1]["decision"] != "ACCEPT"
+            or hashlib.sha256(canonical(registration)).hexdigest() != expected_sha256
+            or set(registration) != set(expected) | {"registered_at", "seal"}
+            or any(registration.get(key) != value for key, value in expected.items())
+            or utc_instant(registration.get("registered_at")) is None):
+        raise Refused("RETROSPECTIVE_REGISTRATION_INVALID")
+    return registration
+
+
+def retrospective_provenance(registration: dict) -> dict:
+    """Record-level provenance; the sampling population projection remains unchanged."""
+    return {"mode": "RETROSPECTIVE", "registration_sha256": digest(registration),
+            "registration_seal": registration["seal"], "historical_cutoffs": registration["cutoffs"]}
 
 
 def require_p0_before_cutoff(record: dict, cutoff: datetime) -> None:
@@ -479,9 +535,20 @@ def population_cutoff(state: Path, preseal_order: str, started: datetime,
     return status_raw, terminal, cutoff
 
 
+def require_own_order_path(state: Path, path: Path) -> None:
+    """Bind the physical evidence path to its declared position below the production state root."""
+    try:
+        relative = path.relative_to(state)
+        if path.resolve(strict=True) != state.resolve(strict=True) / relative:
+            raise ValueError("redirected order evidence")
+    except (OSError, RuntimeError, ValueError):
+        raise Refused("POPULATION_ORDER_PATH_CHANGED", path.name) from None
+
+
 def freeze_population_inputs(root: Path, orders: list[str], state: Path, preseal_order: str,
                              variant_sha256: str, *, configured_t0: str | None = None,
-                             variant_record: dict | None = None, now=None) -> dict:
+                             variant_record: dict | None = None, now=None,
+                             registration: dict | None = None) -> dict:
     """Freeze private exact capture, note and inspection-receipt bytes once, at the authoritative cutoff."""
     folder = Path(root) / "frozen-inputs"
     target = folder / "manifest.json"
@@ -492,13 +559,23 @@ def freeze_population_inputs(root: Path, orders: list[str], state: Path, preseal
             or any(not re.fullmatch(r"WO-[A-Z0-9-]+-\d+", order) for order in orders)
             or not re.fullmatch(r"[a-f0-9]{64}", variant_sha256)):
         raise Refused("POPULATION_ORDERS_INVALID")
+    provenance = retrospective_provenance(registration) if registration else {}
+    if registration is not None:
+        if (registration["orders"] != orders or preseal_order != orders[0]
+                or registration["variant_record_sha256"] != variant_sha256 or configured_t0 is not None):
+            raise Refused("RETROSPECTIVE_REGISTRATION_INVALID")
     if target.exists() or target.is_symlink():
         previous = read_frozen_manifest(root, verify_objects=False)
         if (previous.get("orders") != orders or previous.get("preseal_order") != preseal_order
                 or previous.get("variant_record_sha256") != variant_sha256
-                or (configured_t0 is not None and required_cutoff(configured_t0) != required_cutoff(previous.get("t0")))):
+                or (configured_t0 is not None and required_cutoff(configured_t0) != required_cutoff(previous.get("t0")))
+                or (previous.get("mode") == "RETROSPECTIVE") != (registration is not None)
+                or any(previous.get(key) != value for key, value in provenance.items())):
             raise Refused("POPULATION_FREEZE_BINDING_CHANGED")
-        if variant_record is not None:
+        if registration is not None:
+            if required_cutoff(registration["registered_at"]) >= required_cutoff(previous["freeze_started"]):
+                raise Refused("RETROSPECTIVE_REGISTRATION_LATE")
+        elif variant_record is not None:
             require_p0_before_cutoff(variant_record, required_cutoff(previous["t0"]))
         verified = read_frozen_manifest(root)
         if verified["seal"] != previous["seal"]:
@@ -507,15 +584,35 @@ def freeze_population_inputs(root: Path, orders: list[str], state: Path, preseal
     if attempt_path.exists() or attempt_path.is_symlink() or (folder / "objects").exists():
         raise Refused("POPULATION_FREEZE_INCOMPLETE")
     started = now or datetime.now(timezone.utc)
-    status_raw, terminal, cutoff = population_cutoff(state, preseal_order, started, configured_t0)
-    if variant_record is not None:
-        require_p0_before_cutoff(variant_record, cutoff)
-    t0 = cutoff.isoformat().replace("+00:00", "Z")
-
-    attempt = {"schema": "forge-c/exp001-population-attempt/1", "orders": orders, "preseal_order": preseal_order,
-               "t0": t0, "freeze_started": started.isoformat().replace("+00:00", "Z"),
-               "t0_source": "TERMINAL_ORDER" if terminal else "SEALING_START",
-               "status_sha256": hashlib.sha256(status_raw).hexdigest(), "variant_record_sha256": variant_sha256}
+    version = "2" if registration is not None else "1"
+    if registration is not None:
+        if required_cutoff(registration["registered_at"]) >= started:
+            raise Refused("RETROSPECTIVE_REGISTRATION_LATE")
+        statuses = {}
+        cutoffs = {}
+        for order in orders:
+            expected = registration["cutoffs"][order]
+            require_own_order_path(Path(state), Path(state) / "workorders" / order / "detailed-design/status.json")
+            raw, terminal, cutoff = population_cutoff(state, order, started, expected["at"])
+            status = json.loads(raw)
+            if not terminal or {"state": status.get("state"), "at": status.get("at")} != expected:
+                raise Refused("RETROSPECTIVE_TERMINAL_STATUS_CHANGED", order)
+            statuses[order] = raw
+            cutoffs[order] = cutoff
+        cutoff_fields = {**provenance, "status_sha256_by_order":
+                         {order: hashlib.sha256(raw).hexdigest() for order, raw in statuses.items()}}
+    else:
+        status_raw, terminal, cutoff = population_cutoff(state, preseal_order, started, configured_t0)
+        if variant_record is not None:
+            require_p0_before_cutoff(variant_record, cutoff)
+        cutoffs = dict.fromkeys(orders, cutoff)
+        statuses = {preseal_order: status_raw}
+        cutoff_fields = {"t0": cutoff.isoformat().replace("+00:00", "Z"),
+                         "t0_source": "TERMINAL_ORDER" if terminal else "SEALING_START",
+                         "status_sha256": hashlib.sha256(status_raw).hexdigest()}
+    attempt = {"schema": f"forge-c/exp001-population-attempt/{version}", "orders": orders, "preseal_order": preseal_order,
+               "freeze_started": started.isoformat().replace("+00:00", "Z"),
+               "variant_record_sha256": variant_sha256, **cutoff_fields}
     attempt["seal"] = digest(attempt)
     immutable_json(attempt_path, attempt)
 
@@ -536,24 +633,50 @@ def freeze_population_inputs(root: Path, orders: list[str], state: Path, preseal
             raise Refused("POPULATION_EVIDENCE_UNREADABLE")
         return instant
 
-    keep(status_raw)
+    for raw in statuses.values():
+        keep(raw)
     entries = {}
     for order in orders:
+        cutoff = cutoffs[order]
         captures, notes, receipts = [], [], []
         capdir = Path(state) / "model-exchanges/structured" / order / "SWE.3"
         detail = Path(state) / "workorders" / order / "detailed-design"
+        if registration is not None:
+            for directory in (capdir, detail / "tasks"):
+                if directory.exists() or directory.is_symlink():
+                    require_own_order_path(Path(state), directory)
         for name, raw in read_captures(capdir):
             instant = cutoff_record(raw) if raw is not None else None
+            if registration is not None and raw is not None:
+                try:
+                    capture = json.loads(raw)
+                except (ValueError, UnicodeError):
+                    capture = None
+                if isinstance(capture, dict) and (capture.get("work_order", order) != order
+                                                  or capture.get("phase", "SWE.3") != "SWE.3"):
+                    raise Refused("POPULATION_CAPTURE_ORDER_CHANGED", name)
             if instant is not None and instant > cutoff:
                 continue
             captures.append({"file": name, "sha256": keep(raw) if raw is not None else None})
         for path in sorted((detail / "tasks").glob("propose-uspec-*/*.visit-*.json")):
+            if registration is not None:
+                require_own_order_path(Path(state), path)
             raw = _read_production(path)
             if cutoff_record(raw, strict=True) <= cutoff:
+                if registration is not None:
+                    note = json.loads(raw)
+                    key, visit = note.get("key"), note.get("attempt")
+                    if (not isinstance(key, str) or not re.fullmatch(r"[a-f0-9]{64}", key)
+                            or type(visit) is not int or visit < 1 or path.name != f"{key}.visit-{visit}.json"
+                            or note.get("task") != path.parent.name or note.get("role") != "swe3-author"
+                            or note.get("work_order", order) != order or note.get("phase", "SWE.3") != "SWE.3"):
+                        raise Refused("POPULATION_NOTE_IDENTITY_INVALID", path.name)
                 notes.append({"task": path.parent.name, "file": path.name, "sha256": keep(raw)})
         for path in sorted((detail / "tasks").glob("inspect-USPEC-*/*.json")):
             if not re.fullmatch(r"[a-f0-9]{64}", path.stem):
                 continue
+            if registration is not None:
+                require_own_order_path(Path(state), path)
             raw = _read_production(path)
             if cutoff_record(raw, strict=True) > cutoff:
                 continue
@@ -561,12 +684,14 @@ def freeze_population_inputs(root: Path, orders: list[str], state: Path, preseal
             body = {key: value for key, value in value.items() if key != "receipt_sha256"}
             from ..lrtx.swe3_tasks import identity
             if (value.get("receipt_sha256") != identity(body) or value.get("key") != path.stem
-                    or value.get("task") != path.parent.name or value.get("role") != "swe3-inspector"):
+                    or value.get("task") != path.parent.name or value.get("role") != "swe3-inspector"
+                    or registration is not None and (value.get("work_order", order) != order
+                                                     or value.get("phase", "SWE.3") != "SWE.3")):
                 raise Refused("POPULATION_INSPECTION_RECEIPT_INVALID", path.name)
             receipts.append({"task": path.parent.name, "file": path.name, "sha256": keep(raw)})
         entries[order] = {"captures": captures, "notes": notes, "inspection_receipts": receipts}
     result = {key: value for key, value in attempt.items() if key not in ("schema", "seal")}
-    result.update(schema="forge-c/exp001-population-freeze/1", attempt_seal=attempt["seal"], entries=entries)
+    result.update(schema=f"forge-c/exp001-population-freeze/{version}", attempt_seal=attempt["seal"], entries=entries)
     result["seal"] = digest(result)
     immutable_json(target, result)
     return result
@@ -581,10 +706,16 @@ def frozen_object(root: Path, sha: str) -> bytes:
     return raw
 
 
+def frozen_order_cutoff(manifest: dict, order: str) -> str:
+    if manifest.get("mode") == "RETROSPECTIVE":
+        return manifest["historical_cutoffs"][order]["at"]
+    return manifest["t0"]
+
+
 def frozen_order_inputs(root: Path, order: str, t0: str, expected_seal: str):
     manifest = read_frozen_manifest(root, verify_objects=False)
     if (manifest["seal"] != expected_seal or order not in manifest["entries"]
-            or required_cutoff(manifest.get("t0")) != required_cutoff(t0)):
+            or required_cutoff(frozen_order_cutoff(manifest, order)) != required_cutoff(t0)):
         raise Refused("POPULATION_FREEZE_BINDING_CHANGED")
     entries = manifest["entries"][order]
     captures = [(row["file"], frozen_object(root, row["sha256"]) if row["sha256"] else None)
@@ -596,7 +727,8 @@ def frozen_order_inputs(root: Path, order: str, t0: str, expected_seal: str):
 
 
 
-def population(captures: list[tuple[str, bytes | None]], notes: dict[str, list[dict]], t0: str) -> list[dict]:
+def population(captures: list[tuple[str, bytes | None]], notes: dict[str, list[dict]], t0: str,
+               *, expected_order: str | None = None) -> list[dict]:
     """Captures are (file name, exact bytes or None when unreadable). The population is every `propose-uspec-*`
     Author capture with `at <= t0`. A capture that cannot be read or parsed, or a population capture without an
     `at` string, cannot be placed and is listed with `CAPTURE_UNREADABLE` (section 1: nothing excluded silently)."""
@@ -612,6 +744,9 @@ def population(captures: list[tuple[str, bytes | None]], notes: dict[str, list[d
             unreadable.append((name, raw))
             continue
         if not (capture.get("role") == "swe3-author" and str(capture.get("task", "")).startswith("propose-uspec-")):
+            continue
+        if expected_order is not None and (capture.get("work_order") != expected_order or capture.get("phase") != "SWE.3"):
+            unreadable.append((name, raw))
             continue
         at = utc_instant(capture.get("at"))
         if at is None:
@@ -1051,7 +1186,7 @@ def approved_variant_record(path: Path, expected_sha256: str, appendix: Path) ->
 
 
 def verify_variant_binding(record: dict, order: str, repo: Path, baseline: str, candidate: str,
-                           *, cutoff: datetime | None = None) -> dict:
+                           *, cutoff: datetime | None = None, registration: dict | None = None) -> dict:
     """Verify the actual Git pair against the pre-approved P0 treatment before opening its harness."""
     suffix = re.search(r"-(\d+)$", order)
     label = "r" + suffix[1] if suffix else None
@@ -1062,13 +1197,20 @@ def verify_variant_binding(record: dict, order: str, repo: Path, baseline: str, 
     if (bound.get("rp") != baseline or bound.get("rv") != candidate
             or bound.get("rp_assignment_equals_reference") is not True):
         raise Refused("R4_VARIANT_BINDING_INVALID", order)
-    if cutoff is not None:
+    if registration is not None:
+        if registration["revisions"].get(order) != {"rp": baseline, "rv": candidate}:
+            raise Refused("RETROSPECTIVE_REGISTRATION_INVALID", order)
+        cutoff = required_cutoff(registration["registered_at"])
+    elif cutoff is not None:
         require_p0_before_cutoff(record, cutoff)
-        recipe_at = datetime.fromisoformat(record["rv_recipe"]["author_and_committer_date"])
+    if cutoff is not None:
         try:
+            recipe_at = datetime.fromisoformat(record["rv_recipe"]["author_and_committer_date"])
+            if recipe_at.tzinfo is None or recipe_at >= cutoff:
+                raise Refused("R4_VARIANT_COMMIT_TIME_INVALID", order)
             actual_dates = [datetime.fromisoformat(value) for value in
                             _git(repo, "show", "-s", "--format=%aI%n%cI", candidate).decode().splitlines()]
-        except (ValueError, UnicodeError):
+        except (KeyError, TypeError, ValueError, UnicodeError):
             raise Refused("R4_VARIANT_COMMIT_TIME_INVALID", order) from None
         if actual_dates != [recipe_at, recipe_at]:
             raise Refused("R4_VARIANT_COMMIT_TIME_MISMATCH", order)
@@ -2775,7 +2917,7 @@ async def periodic_samples(pacer: Pacer, done: asyncio.Event) -> None:
 M0_SCHEMA = "forge-c/exp001-replay-m0-item/1"
 
 
-def h9_targets(captures: list[tuple[str, bytes | None]], t0: str) -> dict[str, list[tuple[str, str, str, dict, dict, str]]]:
+def h9_targets(captures: list[tuple[str, bytes | None]], t0: str, *, expected_order: str | None = None) -> dict[str, list[tuple[str, str, str, dict, dict, str]]]:
     """H9 target candidates by operation: first-visit `inspect-<spec>-1` Inspector captures without retry or
     recovery context, whose item block parses; sorted (spec, at, file name)."""
     cutoff = required_cutoff(t0)
@@ -2788,6 +2930,8 @@ def h9_targets(captures: list[tuple[str, bytes | None]], t0: str) -> dict[str, l
         except (ValueError, UnicodeError):
             continue
         if not isinstance(doc, dict):
+            continue
+        if expected_order is not None and (doc.get("work_order") != expected_order or doc.get("phase") != "SWE.3"):
             continue
         at = utc_instant(doc.get("at"))
         if at is None or at > cutoff:
@@ -2911,7 +3055,7 @@ def m0_item(row: dict, capture: dict, note: dict, *, harness, job: dict, rv=None
 def run_m0(root: Path, order: str, *, lane: Path, state: Path, rp_py: str, variant_repo: Path | None = None,
            variant_revision: str | None = None, fit=None, t0: str, limit: int | None = None,
            harness=None, variant_record: dict | None = None, require_preseal: bool = False,
-           work=None, frozen_seal: str | None = None) -> dict:
+           work=None, frozen_seal: str | None = None, registration: dict | None = None) -> dict:
     """M0 for one order (section 1 rules 1-10, EXP-D28): resolve Rp, clone it (and Rv) into ROOT/rp, build the
     workspace stub, read the population (rules 1-5), run the pre-seal R1 check on the earliest eligible capture, then
     rules 6-10 per capture. Writes `ROOT/m0/<order>/<capture_sha256>.json` per eligible-by-content capture and
@@ -2931,20 +3075,27 @@ def run_m0(root: Path, order: str, *, lane: Path, state: Path, rp_py: str, varia
             if variant_record is None or variant_repo is None or variant_revision is None:
                 raise Refused("R4_VARIANT_MISSING", order)
             verify_variant_binding(variant_record, order, variant_repo, chain["revision"], variant_revision,
-                                   cutoff=cutoff if _STAGE_ACTIVE else None)
+                                   cutoff=cutoff if _STAGE_ACTIVE else None, registration=registration)
         order_dir = Path(state) / "workorders" / order / "detailed-design"
         if _STAGE_ACTIVE:
+            manifest = read_frozen_manifest(root, verify_objects=False)
+            if ((manifest.get("mode") == "RETROSPECTIVE") != (registration is not None)
+                    or registration is not None and
+                    any(manifest.get(key) != value for key, value in retrospective_provenance(registration).items())):
+                raise Refused("POPULATION_FREEZE_BINDING_CHANGED")
             captures, notes = frozen_order_inputs(root, order, t0, frozen_seal)
         else:
             captures = read_captures(Path(state) / "model-exchanges/structured" / order / "SWE.3")
             notes: dict = {}
             for path in sorted((order_dir / "tasks").glob("propose-uspec-*/*.visit-*.json")):
                 notes.setdefault(path.parent.name, []).extend(bounded_notes([_read_json(path)], cutoff))
-        rows = population(captures, notes, t0)
+        rows = population(captures, notes, t0, expected_order=order if registration is not None else None)
         record = {"order": order, "t0": t0, "chain": {k: chain.get(k) for k in ("revision", "case", "source", "kind", "code", "detail")},
                   "codes": {}, "items": []}
         if _STAGE_ACTIVE:
             record["population_freeze_seal"] = frozen_seal
+            if registration is not None:
+                record.update(retrospective_provenance(registration))
         if chain.get("code"):  # EXP-D28: any break in the chain gives BUNDLE_UNREBUILDABLE; never guess
             if require_preseal:
                 earliest = next((row for row in rows if row["code"] == "ELIGIBLE"), None)
@@ -2972,7 +3123,7 @@ def run_m0(root: Path, order: str, *, lane: Path, state: Path, rp_py: str, varia
         workspace_stub(root, order, Path(state) / "workorders" / order / "workspace", Path(state) / "lrtx/capabilities")
         order_record = _read_json(order_dir / "order.json")
         by_capture = dict(captures)
-        targets = h9_targets(captures, t0)
+        targets = h9_targets(captures, t0, expected_order=order if registration is not None else None)
         count = [0]
 
     def run(key, job):
@@ -3079,14 +3230,31 @@ async def _m0_async(root: Path, k: int, config: dict) -> None:
         raise Refused("R4_VARIANT_APPROVAL_INVALID")
     variant_record = approved_variant_record(Path(config["variant_record"]), config["variant_record_sha256"],
                                              Path(config["variant_appendix"]))
+    registration = None
+    mode = config.get("mode", "PROSPECTIVE")
+    if mode == "RETROSPECTIVE":
+        registration = approved_retrospective_registration(root, config.get("retrospective_registration_sha256"))
+        if (registration["orders"] != config["orders"] or preseal_order != registration["orders"][0]
+                or t0 is not None or registration["variant_record_sha256"] != config["variant_record_sha256"]
+                or registration["appendix_sha256"] != variant_record["approval"]["appendix_sha256"]
+                or required_cutoff(registration["registered_at"]) >= datetime.now(timezone.utc)):
+            raise Refused("RETROSPECTIVE_REGISTRATION_INVALID")
+    elif mode != "PROSPECTIVE" or "retrospective_registration_sha256" in config:
+        raise Refused("RETROSPECTIVE_REGISTRATION_INVALID")
     if _STAGE_ACTIVE:
         if not re.fullmatch(r"WO-[A-Z0-9-]+-\d+", preseal_order):
             raise Refused("POPULATION_ORDERS_INVALID")
-        if (root / "frozen-inputs/manifest.json").exists():
-            cutoff = required_cutoff(read_frozen_manifest(root, verify_objects=False)["t0"])
+        if registration is not None:
+            cutoff = required_cutoff(registration["registered_at"])
         else:
-            _, _, cutoff = population_cutoff(Path(config["state"]), preseal_order, datetime.now(timezone.utc))
-        require_p0_before_cutoff(variant_record, cutoff)
+            if (root / "frozen-inputs/manifest.json").exists():
+                previous = read_frozen_manifest(root, verify_objects=False)
+                if previous.get("mode") == "RETROSPECTIVE":
+                    raise Refused("POPULATION_FREEZE_BINDING_CHANGED")
+                cutoff = required_cutoff(previous["t0"])
+            else:
+                _, _, cutoff = population_cutoff(Path(config["state"]), preseal_order, datetime.now(timezone.utc))
+            require_p0_before_cutoff(variant_record, cutoff)
     interpreters = bind_replay_interpreters(root, config["rp_py"], initial=k == 1)
     immutable_json(root / "run/interpreter-lifetimes" / f"{k}.json",
                    {"lifetime": k, "interpreters_sha256": digest(interpreters)})
@@ -3109,19 +3277,28 @@ async def _m0_async(root: Path, k: int, config: dict) -> None:
             def freeze_at_idle():
                 with pacer.work():
                     for order in config["orders"]:
+                        variant = config["variants"][order]
+                        # Every registered Git pair must be verified before enumeration, even if a source chain breaks.
+                        if registration is not None:
+                            bound = registration["revisions"][order]
+                            verify_variant_binding(variant_record, order, Path(variant[0]), bound["rp"],
+                                                   variant[1], registration=registration)
                         try:
                             chain = resolve_revision(order, lane=Path(config["lane"]), state=Path(config["state"]))
                         except Refused:
                             continue  # M0 records a broken chain as BUNDLE_UNREBUILDABLE.
                         if not chain.get("code"):
-                            variant = config["variants"][order]
-                            verify_variant_binding(variant_record, order, Path(variant[0]), chain["revision"],
-                                                   variant[1], cutoff=cutoff)
+                            if registration is not None:
+                                if chain["revision"] != bound["rp"]:
+                                    raise Refused("RETROSPECTIVE_REGISTRATION_INVALID", order)
+                            else:
+                                verify_variant_binding(variant_record, order, Path(variant[0]), chain["revision"],
+                                                       variant[1], cutoff=cutoff)
                     return freeze_population_inputs(root, config["orders"], Path(config["state"]), preseal_order,
                                                     config["variant_record_sha256"], configured_t0=t0,
-                                                    variant_record=variant_record)
+                                                    variant_record=variant_record, registration=registration)
             frozen = await asyncio.to_thread(freeze_at_idle)
-            t0, frozen_seal = frozen["t0"], frozen["seal"]
+            frozen_seal = frozen["seal"]
             await asyncio.to_thread(pacer.wait)
         guard.pre_start()  # a wait or rebaseline may have lasted long enough to change available memory
         with pacer.sampling_guard:
@@ -3145,9 +3322,10 @@ async def _m0_async(root: Path, k: int, config: dict) -> None:
                     variant = config["variants"][order]
                     await asyncio.to_thread(run_m0, root, order, lane=Path(config["lane"]), state=Path(config["state"]),
                                             rp_py=config["rp_py"], variant_repo=Path(variant[0]),
-                                            variant_revision=variant[1], fit=fit, t0=t0, variant_record=variant_record,
-                                            require_preseal=order == preseal_order, work=pacer.work,
-                                            frozen_seal=frozen_seal)
+                                            variant_revision=variant[1], fit=fit,
+                                            t0=frozen_order_cutoff(frozen, order) if _STAGE_ACTIVE else t0,
+                                            variant_record=variant_record, require_preseal=order == preseal_order,
+                                            work=pacer.work, frozen_seal=frozen_seal, registration=registration)
             finally:
                 done.set()
                 await sampler  # worker PID inventory must stay live until the sampler has stopped

@@ -31,5 +31,33 @@
     ]
   },
   "implementation": "NOT_RUN",
-  "experiment": "NOT_RUN"
+  "experiment": "NOT_RUN",
+  "approved_cohort": {
+    "orders": [
+      "WO-F014-SWE3-TIMM-20261211-24",
+      "WO-F014-SWE3-TIMM-20261211-25"
+    ],
+    "cutoffs": {
+      "WO-F014-SWE3-TIMM-20261211-24": {
+        "state": "BLOCKED",
+        "at": "2026-12-19T20:28:03.410510Z"
+      },
+      "WO-F014-SWE3-TIMM-20261211-25": {
+        "state": "BLOCKED",
+        "at": "2026-12-20T02:54:36.340441Z"
+      }
+    },
+    "revisions": {
+      "WO-F014-SWE3-TIMM-20261211-24": {
+        "rp": "f0fceba58a3ad9e766b6d14914fc411731dfd073",
+        "rv": "1282fd821507e06c62192fe5acf1450101d5bf41"
+      },
+      "WO-F014-SWE3-TIMM-20261211-25": {
+        "rp": "39445daec1ca875038fd3932018000a4faf79c94",
+        "rv": "cc30d0da392ed5acb210df0f223415e85a205c49"
+      }
+    },
+    "variant_record_sha256": "efeb643674bc02bdd2387ba1c37bdeeedce25f2106ea04a7bcf738ba55f1bc25",
+    "appendix_sha256": "73a5660c6a3e8dfbc8341ed996ce117665387f7cea8cf938a92d75bdd6420834"
+  }
 }
