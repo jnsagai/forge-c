@@ -158,13 +158,22 @@ def _command_source(lane: Path, order: str) -> tuple[str, str]:
 
 
 def _graph_source(state: Path, order: str, lane: Path, source: str) -> str:
-    """C2: every node of the order's sealed graph runs from that source."""
+    """C2: every script node of the order's sealed graph runs from that source. Each `script=` attribute carries
+    exactly one `PYTHONPATH=` and one `FORGE_REPO_ROOT=`, both naming C1's source, and neither occurs outside a
+    script attribute (a node without them would inherit the worker's mutable source path). The plan's comparison
+    with `order.json` `native.files.graph` is dropped: no r23/r24/r25 order record carries that field."""
     graph = _read_production(state / "workorders" / order / "workspace/.forge-run/workflow.fabro", 512 * 1024).decode()
-    paths = set(re.findall(r"PYTHONPATH=(\S+?)(?=[\s\"\\;]|$)", graph))
-    roots = set(re.findall(r"FORGE_REPO_ROOT=(\S+?)(?=[\s\"\\;]|$)", graph))
+    value = r"(\S+?)(?=[\s\"\\;]|$)"
+    scripts = re.findall(r'\bscript="((?:[^"\\]|\\.)*)"', graph)
+    total = (len(re.findall(r"\bscript\s*=", graph)), len(re.findall(r"PYTHONPATH=", graph)),
+             len(re.findall(r"FORGE_REPO_ROOT=", graph)))
+    if not scripts or set(total) != {len(scripts)}:
+        raise _chain_break("C2", f"{total[0]} script nodes, {total[1]} paths, {total[2]} roots")
     want = lane / source
-    if paths != {str(want / "factory/python")} or roots != {str(want)}:
-        raise _chain_break("C2", f"{len(paths)} paths, {len(roots)} roots")
+    for script in scripts:
+        if re.findall("PYTHONPATH=" + value, script) != [str(want / "factory/python")] \
+                or re.findall("FORGE_REPO_ROOT=" + value, script) != [str(want)]:
+            raise _chain_break("C2", "node source")
     return hashlib.sha256(graph.encode()).hexdigest()
 
 
@@ -193,38 +202,50 @@ def _overlay(lane: Path, source: str) -> tuple[dict, str]:
 
 
 def _binding(lane: Path, source: str, overlay_sha256: str) -> dict:
-    """C4: exactly one self-identified CRE case record binds the source to a commit of its case repository."""
+    """C4: exactly one self-identified CRE case record binds the source to a commit of its case repository.
+
+    Fail closed on ambiguity: a case record that cannot be read (a symlink, oversized, not a JSON object) breaks C4,
+    because it may name the source; so does a `base.json` naming the source that is not a base record of this
+    overlay. Only a candidate record naming the source in a non-binding `state`, or a base record while base records
+    are not accepted (plan F2), is skipped, and each skipped record is listed in the output."""
     from ..lrtx.swe2_acceptance import identity
 
-    found = []
+    found, skipped = [], []
     for name in ("unapplied-runtime-candidate.json", "base.json"):
         for path in sorted(lane.glob(f"*/{name}")):
             if path.parent.name.startswith("source-"):
                 continue
             try:
-                record = _read_json(path, 64 * 1024)
-            except Refused:
-                continue
-            if not isinstance(record, dict) or record.get("source") != source:
+                raw = _read_production(path, 64 * 1024)
+                record = json.loads(raw)
+            except (Refused, ValueError, UnicodeError):
+                raise _chain_break("C4", "unreadable " + path.parent.name) from None
+            if not isinstance(record, dict):
+                raise _chain_break("C4", "unreadable " + path.parent.name)
+            if record.get("source") != source:
                 continue
             body = {key: value for key, value in record.items() if key != "sha256"}
             if record.get("sha256") != identity(body):
                 raise _chain_break("C4", "identity")
             if name == "base.json":
-                if not BASE_RECORDS_ACCEPTED or record.get("case") != "P0_L_BASE_FROM_SEALED_SOURCE" \
-                        or record.get("overlay_sha256") != overlay_sha256:
+                if record.get("case") != "P0_L_BASE_FROM_SEALED_SOURCE" or record.get("overlay_sha256") != overlay_sha256:
+                    raise _chain_break("C4", "base record " + path.parent.name)
+                if not BASE_RECORDS_ACCEPTED:
+                    skipped.append({"case": path.parent.name, "record": str(path), "reason": "BASE_NOT_ACCEPTED"})
                     continue
                 kind = "BASE_FROM_SEALED_SOURCE"
             else:
                 if record.get("state") != "CANDIDATE_VERIFIED":
+                    skipped.append({"case": path.parent.name, "record": str(path),
+                                    "reason": "STATE:" + str(record.get("state"))[:64]})
                     continue
                 kind = "CANDIDATE_VERIFIED"
             found.append({"kind": kind, "case": path.parent.name, "record": str(path),
-                          "record_sha256": hashlib.sha256(_read_production(path, 64 * 1024)).hexdigest(),
+                          "record_sha256": hashlib.sha256(raw).hexdigest(),
                           "revision": record.get("revision"), "tree": record.get("tree")})
     if len(found) != 1:
         raise _chain_break("C4", f"{len(found)} records")
-    bound = found[0]
+    bound = {**found[0], "skipped": skipped}
     revision = bound["revision"]
     if not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{40}", revision):
         raise _chain_break("C4", "revision")
@@ -277,7 +298,7 @@ def resolve_revision(order: str, *, lane: Path, state: Path) -> dict:
     compared = _compare_export(lane / source, bound["repo"], bound["revision"])
     return {"schema": CHAIN_SCHEMA, "order": order, "command": command, "source": source,
             "graph_sha256": graph_sha256, "overlay_sha256": overlay_sha256, "overlay_rows": len(rows),
-            **{key: bound[key] for key in ("kind", "case", "record", "record_sha256", "revision", "repo")},
+            **{key: bound[key] for key in ("kind", "case", "record", "record_sha256", "revision", "repo", "skipped")},
             **compared}
 
 

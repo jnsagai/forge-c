@@ -38,3 +38,90 @@ def test_a1_scoring_codes_combine_as_the_contract_counts_them():
                       "reconstruction_failed": True}
     # rule 1(a): sampled = scored + UNSCORED + RECONSTRUCTION_FAILED, and the last is not UNSCORED
     assert X.combine("UNSCORED", None, "SECOND_UNKNOWN").get("reconstruction_failed") is None
+
+
+# A2 (probe p4): C2 checks every script node, not the set of values
+
+
+def _graph(state):
+    import test_exp001_replay_rebuild as RB
+
+    return state / "workorders" / RB.ORDER / "workspace/.forge-run/workflow.fabro"
+
+
+def _chain_detail(lane, state):
+    import pytest
+    import test_exp001_replay_rebuild as RB
+    from forge_factory.afo.durable import Refused
+
+    with pytest.raises(Refused) as exc:
+        X.resolve_revision(RB.ORDER, lane=lane, state=state)
+    assert exc.value.code == "BUNDLE_UNREBUILDABLE"
+    return exc.value.detail
+
+
+def test_a2_c2_breaks_on_a_script_node_without_the_source(tmp_path):
+    import test_exp001_replay_rebuild as RB
+
+    lane, state, source, revision, case = RB.lane_fixture(tmp_path)
+    graph = _graph(state)
+    good = graph.read_text()
+    graph.write_text(good.replace("}\n", '  c [script="python -m forge_factory.lrtx.x"]\n}\n'))
+    assert _chain_detail(lane, state) == "CHAIN_C2:3 script nodes, 2 paths, 2 roots"
+    # a node carrying two values, one of them foreign, breaks although the counts of the other nodes agree
+    node = f'  c [script="PYTHONPATH={lane / source}/factory/python FORGE_REPO_ROOT=/elsewhere python -m x"]\n'
+    graph.write_text(good.replace("}\n", node + "}\n"))
+    assert _chain_detail(lane, state) == "CHAIN_C2:node source"
+    # no script node at all
+    graph.write_text("digraph {\n  start [shape=Mdiamond]\n}\n")
+    assert _chain_detail(lane, state) == "CHAIN_C2:0 script nodes, 0 paths, 0 roots"
+    graph.write_text(good)
+    assert X.resolve_revision(RB.ORDER, lane=lane, state=state)["revision"] == revision
+
+
+# A3 (probes p3, p3b): C4 breaks on a competing record it cannot read and on a contradicting base record
+
+
+def test_a3_c4_breaks_on_an_unreadable_competing_record(tmp_path):
+    import os
+
+    import test_exp001_replay_rebuild as RB
+
+    for kind in ("oversized", "not-json", "symlink", "not-object"):
+        lane, state, source, revision, case = RB.lane_fixture(tmp_path / kind)
+        other = lane / "other-case-cre-v1"
+        other.mkdir()
+        path = other / "unapplied-runtime-candidate.json"
+        if kind == "oversized":
+            path.write_text(json.dumps({"source": source, "revision": "f" * 40, "state": "CANDIDATE_VERIFIED",
+                                        "pad": "x" * 70000}))
+        elif kind == "not-json":
+            path.write_text("{" + source)
+        elif kind == "symlink":
+            os.symlink(case / "unapplied-runtime-candidate.json", path)
+        else:
+            path.write_text(json.dumps([source]))
+        assert _chain_detail(lane, state) == "CHAIN_C4:unreadable other-case-cre-v1", kind
+
+
+def test_a3_c4_breaks_on_a_contradicting_base_record_and_lists_skipped_records(tmp_path):
+    import test_exp001_replay_rebuild as RB
+    from forge_factory.lrtx.swe2_acceptance import identity
+
+    lane, state, source, revision, case = RB.lane_fixture(tmp_path / "a")
+    other = lane / "other-base-cre-v1"
+    other.mkdir()
+    body = {"case": "P0_L_BASE_FROM_SEALED_SOURCE", "source": source, "revision": "e" * 40, "tree": "0" * 40,
+            "overlay_sha256": "0" * 64}
+    (other / "base.json").write_text(json.dumps({**body, "sha256": identity(body)}))
+    assert _chain_detail(lane, state) == "CHAIN_C4:base record other-base-cre-v1"
+    # a candidate record naming the source in a non-binding state is skipped, and listed
+    lane, state, source, revision, case = RB.lane_fixture(tmp_path / "b")
+    other = lane / "other-case-cre-v1"
+    other.mkdir()
+    body = {"source": source, "revision": "f" * 40, "state": "CANDIDATE_REJECTED"}
+    (other / "unapplied-runtime-candidate.json").write_text(json.dumps({**body, "sha256": identity(body)}))
+    out = X.resolve_revision(RB.ORDER, lane=lane, state=state)
+    assert out["revision"] == revision
+    assert out["skipped"] == [{"case": "other-case-cre-v1", "record": str(other / "unapplied-runtime-candidate.json"),
+                               "reason": "STATE:CANDIDATE_REJECTED"}]
