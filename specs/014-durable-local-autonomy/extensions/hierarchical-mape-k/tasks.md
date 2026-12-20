@@ -30,3 +30,14 @@ HM-T03a has [grouped preparation evidence](../../../../evidence/egm-hierarchical
 3. Qualify HM-T03/HM-T03b using an isolated CPU venue with verified model/context memory and production-resource isolation. The pinned Q8_0 models do not fit the local workstation.
 4. Execute HM-T07 EXP-001 using the genuine pinned CPU pair and frozen native cases.
 5. Qualify HM-T10 matched mixed workload and downstream rollback and promotion evidence. GPU canary, production rollout and merge each retain their separate owner gate.
+
+## HM-T07 EXP-D29 implementation increments
+
+The [approved retrospective amendment](exp001-request-replay-retrospective.md) and its independent design review establish the following mandatory increments. Preserve the existing prospective /1 contract and authorization path.
+
+| Increment | Requirements | Work and completion evidence | Status |
+| --- | --- | --- | --- |
+| HM-T07-D29-1 | D29-R1–R4 | Fixed cohort and immutable registered variant, exact Git chronology and per-order terminal evidence; active acquisition, resume, mismatch, interruption and cross-mode regression | PLANNED |
+| HM-T07-D29-2 | D29-R2/R4/R5 | Build the sealed sample from frozen evidence, bind per-order M0, H9 and hold receipt provenance; verify cap, deadline, digest/nonce and allocation, failure result and grant binding | PLANNED |
+| HM-T07-D29-3 | D29-R5 | Compose stage runners, private profile CRE change and pinned CPU runtime qualification; independent matched-arm authority, scorer parity, pacing, lifecycle and resource guard tests | PLANNED |
+| HM-T07-D29-4 | D29-R5/R6 | Execute registered retrospective cohort on CPU, account for all outcomes and publish independently reviewed result and limitations | NOT_RUN |
