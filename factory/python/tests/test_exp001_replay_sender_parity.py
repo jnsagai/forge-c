@@ -10,6 +10,7 @@ import json
 
 import httpx
 import pytest
+from exp001_fake_llama import FakeLlama
 from fastapi.testclient import TestClient
 from forge_factory import llm_gateway
 from forge_factory.afo import exp001_replay as X
@@ -22,10 +23,12 @@ INSTANCE = {"instance": "fixture"}
 
 
 class SpyWorkers(X.FakeWorkers):
-    def __init__(self, calls, *, deadline_s=60.0, change_after=None):
+    def __init__(self, calls, *, deadline_s=60.0, change_after=None, route=None):
         super().__init__(dict(REFERENCE_MODELS))
         self.calls, self.change_after = calls, change_after
         self.settings.job_deadline_s = deadline_s
+        if route is not None:  # every pinned model served by the one fake llama.cpp worker
+            self.routes = {model: route for model in self.routes}
         self.profile = {"_sha256": "a" * 64}
         self.runtime_ref = {"path": "/fixture/run/compute-runtime.json", "sha256": "b" * 64}
         self.verifies = 0
@@ -59,81 +62,60 @@ def body(**over):
     return json.dumps({**capture["request"], **over}).encode()
 
 
-def reply(kind):
-    async def handler(request):
-        if kind == "timeout":
-            await asyncio.sleep(5)
-        status = 500 if kind == "500" else 200
-        choice = {"message": {"content": "{}"}}
-        if kind in ("stop", "length"):
-            choice["finish_reason"] = kind
-        return httpx.Response(status, json={"choices": [choice], "usage": {"prompt_tokens": 9, "completion_tokens": 3}})
-    return handler
+# Contract section 8: both sides measure and post over real HTTP against the fake llama.cpp worker, with the real
+# `request_measurement.measure` (review A11: a mocked `measure` hid that the replay client had no base URL).
+NORMAL, TOO_BIG = 0.25, 100.0
 
 
-def measurement(calls, seen, input_tokens=100):
-    async def measure(client, body_):
-        calls.append("measure")
-        seen.append(digest(body_))
-        return {"sha256": digest(body_), "input_tokens": input_tokens}
-    return measure
-
-
-def gateway(monkeypatch, tmp_path, kind="stop", *, input_tokens=100, change_after=None, deadline_s=60.0, raw=None):
+def gateway(monkeypatch, tmp_path, kind="stop", *, scale=NORMAL, change_after=None, deadline_s=60.0, raw=None):
     """Post one bound request through the real gateway; returns (status, json, calls, measured digests)."""
     from forge_factory.afo import native_experiment_adapter, provider_recovery, queue, request_admission
-    from forge_factory.lrtx import admission, request_measurement
+    from forge_factory.lrtx import admission
 
-    calls, seen = [], []
-    workers = SpyWorkers(calls, deadline_s=deadline_s, change_after=change_after)
-    for key, value in {"FORGE_AFO_QUEUE_SCOPE": "line-local", "FORGE_DURABLE_AUTONOMY": "1",
-                       "FORGE_OPERATIONS_PROFILE": "cpu", "FORGE_LRTX_PROFILE": "cpu",
-                       "FORGE_GATEWAY_ROUTES": json.dumps(workers.routes), "FORGE_STATE_DIR": str(tmp_path / "state"),
-                       "FORGE_GATEWAY_REQUEST_MEASUREMENT": json.dumps({m: METHOD for m in workers.routes})}.items():
-        monkeypatch.setenv(key, value)
-    monkeypatch.setattr(queue, "Store", lambda *a, **k: object())
-    monkeypatch.setattr(request_admission, "require_binding_access", lambda *a, **k: None)
-    monkeypatch.setattr(request_admission, "reserve", lambda *a, **k: {"request_id": "r", "mission_id": "m"})
-    monkeypatch.setattr(request_admission, "start", lambda *a, **k: calls.append("start"))
-    monkeypatch.setattr(request_admission, "reconcile", lambda *a, **k: None)
-    monkeypatch.setattr(native_experiment_adapter, "receive", lambda *a, **k: None)
-    monkeypatch.setattr(provider_recovery, "current_instance", lambda: dict(INSTANCE))
-    monkeypatch.setattr(request_measurement, "measure", measurement(calls, seen, input_tokens))
-    handler = reply(kind)
-
-    async def post(request):
-        calls.append("post")
-        return await handler(request)
-
-    app = llm_gateway.create_app(upstream="http://127.0.0.1:9", meter_path=tmp_path / "usage.jsonl",
-                                 transport=httpx.MockTransport(post), admission=admission.Admission(max_inflight=1),
-                                 request_timeout_s=60, managed_compute=workers)
-    payload = json.loads(raw or body())
-    payload["forge_execution"] = {"job_id": "j", "nonce": "n", "request_id": "r", "role": "swe3-author"}
-    with TestClient(app) as client:
-        response = client.post("/v1/chat/completions", json=payload)
-    return response.status_code, response.json(), calls, seen
+    calls = []
+    with FakeLlama(calls, kind=kind, scale=scale) as worker:
+        workers = SpyWorkers(calls, deadline_s=deadline_s, change_after=change_after, route=worker.url)
+        for key, value in {"FORGE_AFO_QUEUE_SCOPE": "line-local", "FORGE_DURABLE_AUTONOMY": "1",
+                           "FORGE_OPERATIONS_PROFILE": "cpu", "FORGE_LRTX_PROFILE": "cpu",
+                           "FORGE_GATEWAY_ROUTES": json.dumps(workers.routes),
+                           "FORGE_STATE_DIR": str(tmp_path / "state"),
+                           "FORGE_GATEWAY_REQUEST_MEASUREMENT": json.dumps({m: METHOD for m in workers.routes})}.items():
+            monkeypatch.setenv(key, value)
+        monkeypatch.setattr(queue, "Store", lambda *a, **k: object())
+        monkeypatch.setattr(request_admission, "require_binding_access", lambda *a, **k: None)
+        monkeypatch.setattr(request_admission, "reserve", lambda *a, **k: {"request_id": "r", "mission_id": "m"})
+        monkeypatch.setattr(request_admission, "start", lambda *a, **k: calls.append("start"))
+        monkeypatch.setattr(request_admission, "reconcile", lambda *a, **k: None)
+        monkeypatch.setattr(native_experiment_adapter, "receive", lambda *a, **k: None)
+        monkeypatch.setattr(provider_recovery, "current_instance", lambda: dict(INSTANCE))
+        app = llm_gateway.create_app(upstream="http://127.0.0.1:9", meter_path=tmp_path / "usage.jsonl",
+                                     admission=admission.Admission(max_inflight=1), request_timeout_s=60,
+                                     managed_compute=workers)
+        payload = json.loads(raw or body())
+        payload["forge_execution"] = {"job_id": "j", "nonce": "n", "request_id": "r", "role": "swe3-author"}
+        with TestClient(app) as client:
+            response = client.post("/v1/chat/completions", json=payload)
+        return response.status_code, response.json(), calls, list(worker.measured)
 
 
-def replay(tmp_path, kind="stop", *, input_tokens=100, change_after=None, deadline_s=60.0, raw=None, overrides=True):
-    calls, seen = [], []
-    workers = SpyWorkers(calls, deadline_s=deadline_s, change_after=change_after)
-    handler = reply(kind)
+def replay(tmp_path, kind="stop", *, scale=NORMAL, change_after=None, deadline_s=60.0, raw=None):
+    calls = []
+    with FakeLlama(calls, kind=kind, scale=scale) as worker:
+        workers = SpyWorkers(calls, deadline_s=deadline_s, change_after=change_after, route=worker.url)
 
-    async def post_handler(request):
-        calls.append("post")
-        return await handler(request)
+        async def run():
+            clients = X.replay_clients(workers)
+            try:
+                ctx = X.SendContext(root=tmp_path / "replay", workers=workers, client=clients,
+                                    manifest_sha256="0" * 64, lifetime=1, current_instance=lambda: dict(INSTANCE),
+                                    authority=lambda: None, deadline_s=deadline_s)
+                return await X.send(ctx, item="i", arm="control", role="author", body=raw or body(), cap=X.C_A_MIN,
+                                    n=1, retry_of=None)
+            finally:
+                for client in clients.values():
+                    await client.aclose()
 
-    async def run():
-        async with httpx.AsyncClient(transport=httpx.MockTransport(post_handler), trust_env=False) as client:
-            ctx = X.SendContext(root=tmp_path / "replay", workers=workers, client=client, manifest_sha256="0" * 64,
-                                lifetime=1, current_instance=lambda: dict(INSTANCE),
-                                measure=measurement(calls, seen, input_tokens), authority=lambda: None,
-                                deadline_s=deadline_s)
-            return await X.send(ctx, item="i", arm="control", role="author", body=raw or body(), cap=X.C_A_MIN, n=1,
-                                retry_of=None)
-
-    return asyncio.run(run()), calls, seen
+        return asyncio.run(run()), calls, list(worker.measured)
 
 
 def test_same_transformed_body_without_the_replay_overrides(monkeypatch, tmp_path):
@@ -190,8 +172,8 @@ def test_same_refusal_codes(monkeypatch, tmp_path):
             X.replay_body(workers, raw, None, overrides=False)
         assert exc.value.code == code
     # does not fit
-    status, payload, _, _ = gateway(monkeypatch, tmp_path, input_tokens=32768)
-    out, _, _ = replay(tmp_path / "a", input_tokens=32768)
+    status, payload, _, _ = gateway(monkeypatch, tmp_path, scale=TOO_BIG)
+    out, _, _ = replay(tmp_path / "a", scale=TOO_BIG)
     assert payload["error"]["type"] == out["code"] == "COMPUTE_CONTEXT_DOES_NOT_FIT"
     # custody change before the send
     status, payload, gw, _ = gateway(monkeypatch, tmp_path, change_after=0)
@@ -201,9 +183,13 @@ def test_same_refusal_codes(monkeypatch, tmp_path):
 
 
 def test_replay_client_timeout_shape():
-    client = X.replay_client()
+    workers = SpyWorkers([], deadline_s=X.JOB_DEADLINE_S)
+    clients = X.replay_clients(workers)
     try:
-        assert client.timeout == httpx.Timeout(X.JOB_DEADLINE_S, connect=10)
-        assert client.trust_env is False
+        assert set(clients) == set(workers.routes)
+        for model, client in clients.items():
+            assert client.timeout == httpx.Timeout(X.JOB_DEADLINE_S, connect=10) and client.trust_env is False
+            assert str(client.base_url).rstrip("/") == workers.routes[model]
     finally:
-        asyncio.run(client.aclose())
+        for client in clients.values():
+            asyncio.run(client.aclose())

@@ -645,6 +645,7 @@ async def transform(workers, client, body: bytes, cap: int, *, measure=None, max
     if measure is None:
         from ..lrtx.request_measurement import measure
     b1, b2 = replay_body(workers, body, cap)
+    client = client.get(b2["model"]) if isinstance(client, dict) else client
     first = await measure(client, b2)
     limit = min(CONTEXT - first["input_tokens"] - MEASURE_SLACK, cap)
     if max_tokens is not None:
@@ -955,7 +956,7 @@ def authority_check(root: Path, manifest_sha256: str, *, now=None) -> dict:
 class SendContext:
     root: Path
     workers: object
-    client: object
+    client: object  # {model: client} from replay_clients, or one client (tests)
     manifest_sha256: str
     lifetime: int
     current_instance: object
@@ -1008,12 +1009,18 @@ async def send(ctx: SendContext, *, item: str, arm: str, role: str, body: bytes,
         # 2. sanitize -> replay overrides -> prepare_body.
         b1, b2 = replay_body(workers, body, cap)
         model = b2["model"]
+        client = ctx.client.get(model) if isinstance(ctx.client, dict) else ctx.client
+        if isinstance(ctx.client, dict) and (client is None or str(client.base_url).rstrip("/")
+                                             != workers.routes[model].rstrip("/")):
+            return refuse("REPLAY_CLIENT_ROUTE_MISMATCH")
+        if ctx.deadline_s != workers.settings.job_deadline_s:
+            return refuse("REPLAY_DEADLINE_MISMATCH")
         # 3. require_current.
         worker = await workers.require_current(model)
         ctx.calls.append("require_current")
         # 4. provider digest, provisional measure, max_tokens, prepare_body, final measure, provider digest.
         d1 = digest(ctx.current_instance())
-        first = await measure(ctx.client, b2)
+        first = await measure(client, b2)
         ctx.calls.append("measure")
         limit = min(CONTEXT - first["input_tokens"] - MEASURE_SLACK, cap)
         if max_tokens is not None:
@@ -1022,7 +1029,7 @@ async def send(ctx: SendContext, *, item: str, arm: str, role: str, body: bytes,
             return refuse("COMPUTE_CONTEXT_DOES_NOT_FIT")
         b1["max_tokens"] = limit
         transformed = workers.prepare_body(b1)
-        measured = await measure(ctx.client, transformed)
+        measured = await measure(client, transformed)
         ctx.calls.append("measure")
         if digest(ctx.current_instance()) != d1:
             return refuse("NATIVE_MEASUREMENT_PROVIDER_CHANGED")
@@ -1059,7 +1066,7 @@ async def send(ctx: SendContext, *, item: str, arm: str, role: str, body: bytes,
     completed, status, data, stripped, transport_error = False, None, None, False, None
     try:
         async with asyncio.timeout(ctx.deadline_s):
-            status, data = await (ctx.post or _post)(ctx.client, workers.routes[model], transformed, ctx.deadline_s)
+            status, data = await (ctx.post or _post)(client, workers.routes[model], transformed, ctx.deadline_s)
         ctx.calls.append("post")
         # 8. custody after the reply.
         after = await workers.require_current(model)
@@ -1134,10 +1141,19 @@ async def _post(client, route: str, body: dict, deadline_s: float):
         return response.status_code, None
 
 
-def replay_client(deadline_s: float = JOB_DEADLINE_S):
+def replay_client(route: str, deadline_s: float = JOB_DEADLINE_S):
+    """One client per worker route, as the gateway does (`llm_gateway.py:368-387`): `request_measurement.measure`
+    posts the relative paths `/apply-template` and `/tokenize`, so the client must carry the route as its base URL."""
     import httpx
 
-    return httpx.AsyncClient(trust_env=False, timeout=httpx.Timeout(deadline_s, connect=10))
+    return httpx.AsyncClient(base_url=route.rstrip("/"), trust_env=False,
+                             timeout=httpx.Timeout(deadline_s, connect=10))
+
+
+def replay_clients(workers, deadline_s: float | None = None) -> dict:
+    """{model: client} for every pinned route of the private workers, under the profile's job deadline."""
+    deadline_s = workers.settings.job_deadline_s if deadline_s is None else deadline_s
+    return {model: replay_client(route, deadline_s) for model, route in workers.routes.items()}
 
 
 # ---------------------------------------------------------------------------------------------------------------

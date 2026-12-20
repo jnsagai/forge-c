@@ -399,3 +399,57 @@ def test_a10_driver_completes_the_lifetime_with_worker_receipt_digests(tmp_path)
     with pytest.raises(X.StageStop) as stop:
         asyncio.run(X.record_lifetime(tmp_path, X.MAX_LIFETIMES + 1, workers, instance))
     assert stop.value.code == "LIFETIMES_EXHAUSTED"
+
+
+# A11 (probe p2): the sender's clients carry the worker route, so the real native measurement works
+
+
+def test_a11_replay_clients_feed_the_real_measure_and_post():
+    import asyncio
+
+    from exp001_fake_llama import FakeLlama
+    from forge_factory.afo.durable import digest
+    from forge_factory.lrtx.compute_profile import REFERENCE_MODELS
+    from forge_factory.lrtx.request_measurement import measure
+
+    calls = []
+    with FakeLlama(calls) as worker:
+        workers = X.FakeWorkers(dict(REFERENCE_MODELS))
+        workers.routes = {model: worker.url for model in workers.routes}
+        body = json.loads(json.dumps(X.synthetic_capture()["request"]))
+
+        async def run():
+            clients = X.replay_clients(workers)
+            try:
+                measured = await measure(clients[body["model"]], body)
+                transformed = await X.transform(workers, clients, json.dumps(body).encode(), X.C_A_MIN)
+                return measured, transformed
+            finally:
+                for client in clients.values():
+                    await client.aclose()
+
+        measured, (b3, final, sealed) = asyncio.run(run())
+    assert measured["native_measured"] is True and measured["input_tokens"] > 128
+    assert final["sha256"] == sealed == digest(b3) and worker.measured[-1] == sealed
+    assert calls == ["measure"] * 3
+
+
+def test_a11_a_client_for_another_route_or_deadline_is_refused_before_any_send(tmp_path):
+    import asyncio
+
+    from forge_factory.lrtx.compute_profile import REFERENCE_MODELS
+
+    workers = X.FakeWorkers(dict(REFERENCE_MODELS))
+    body = json.dumps(X.synthetic_capture()["request"]).encode()
+
+    def send(clients, deadline_s=X.JOB_DEADLINE_S, n=1):
+        ctx = X.SendContext(root=tmp_path, workers=workers, client=clients, manifest_sha256="0" * 64, lifetime=1,
+                            current_instance=lambda: {"i": 1}, measure=X.fake_measure(), authority=lambda: None,
+                            deadline_s=deadline_s)
+        return asyncio.run(X.send(ctx, item="i", arm="control", role="author", body=body, cap=X.C_A_MIN, n=n,
+                                  retry_of=None))
+
+    wrong = {model: X.replay_client("http://127.0.0.1:9") for model in workers.routes}
+    assert send(wrong) == {"state": "REFUSED", "code": "REPLAY_CLIENT_ROUTE_MISMATCH"}
+    assert send(X.replay_clients(workers), deadline_s=60, n=2) == {"state": "REFUSED",
+                                                                  "code": "REPLAY_DEADLINE_MISMATCH"}
