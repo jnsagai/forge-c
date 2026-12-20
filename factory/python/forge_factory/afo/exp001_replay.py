@@ -2055,7 +2055,7 @@ def run_harness(rp_py: str, clone: Path, revision: str, job: dict, *, pycache: P
                 interpreter_root: Path | None = None) -> dict:
     """Run one harness job in a minimal environment (EXP-D20); cwd is an empty directory, never a source tree."""
     if _STAGE_ACTIVE and interpreter_root is None:
-        raise Refused("INTERPRETER_BINDING_MISSING")
+        raise StageStop("INTERPRETER_BINDING_MISSING")
     if interpreter_root is not None:
         try:
             bind_replay_interpreters(interpreter_root, rp_py)
@@ -2117,6 +2117,11 @@ def bind_replay_interpreters(root: Path, rp_py: str, *, initial: bool = False) -
     """Freeze and recheck both approved interpreter identities, including the invoked venv paths."""
     if not Path(rp_py).is_absolute() or not Path(sys.executable).is_absolute():
         raise Refused("INTERPRETER_PATH_INVALID")
+    if _STAGE_ACTIVE:
+        from .exp001_replay_launcher import DRIVER_PY, RP_PY
+
+        if sys.executable != DRIVER_PY or rp_py != RP_PY:
+            raise Refused("INTERPRETER_COMMAND_MISMATCH")
     actual = {"schema": "forge-c/exp001-interpreters/1",
               "driver": {"command": sys.executable, **interpreter_identity(sys.executable)},
               "rp": {"command": rp_py, **interpreter_identity(rp_py)}}

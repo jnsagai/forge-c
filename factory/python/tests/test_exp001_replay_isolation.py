@@ -160,7 +160,7 @@ def test_stage_harness_requires_identity_binding_before_subprocess(tmp_path, mon
     from forge_factory.afo.durable import Refused
     monkeypatch.setattr(X, "_STAGE_ACTIVE", True)
     monkeypatch.setattr(X.subprocess, "run", lambda *a, **k: pytest.fail("unbound harness executed"))
-    with pytest.raises(Refused, match="INTERPRETER_BINDING_MISSING"):
+    with pytest.raises(X.StageStop, match="INTERPRETER_BINDING_MISSING"):
         X.run_harness(sys.executable, tmp_path, "a" * 40, {}, pycache=tmp_path / "pycache",
                       state=tmp_path / "state", protected=[], writable=[])
 
@@ -174,3 +174,13 @@ def test_stage_harness_identity_drift_stops_entire_stage(tmp_path, monkeypatch):
     with pytest.raises(X.StageStop, match="INTERPRETER_BINDING_CHANGED"):
         X.run_harness(sys.executable, tmp_path, "a" * 40, {}, pycache=tmp_path / "pycache",
                       state=tmp_path / "state", protected=[], writable=[], interpreter_root=tmp_path)
+
+def test_stage_binding_refuses_an_unapproved_absolute_interpreter(tmp_path, monkeypatch):
+    from forge_factory.afo.durable import Refused
+    from forge_factory.afo import exp001_replay_launcher as launcher
+
+    monkeypatch.setattr(X, "_STAGE_ACTIVE", True)
+    monkeypatch.setattr(launcher, "DRIVER_PY", sys.executable)
+    monkeypatch.setattr(X, "interpreter_identity", lambda *a: pytest.fail("unapproved interpreter executed"))
+    with pytest.raises(Refused, match="INTERPRETER_COMMAND_MISMATCH"):
+        X.bind_replay_interpreters(tmp_path, "/unapproved/python", initial=True)
