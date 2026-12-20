@@ -195,3 +195,21 @@ def test_affinity_allows_only_a_vanished_nonroot_descendant(tmp_path):
     (proc / "11").mkdir()
     with pytest.raises(Refused, match="CPU_CONFINEMENT_VIOLATED"):
         X.affinity_guard([10], proc)
+
+def test_affinity_handles_esrch_only_for_disappeared_descendant(tmp_path, monkeypatch):
+    from pathlib import Path
+    proc = fake_proc(tmp_path, {10: "4-23"}, {10: [11]})
+    original = Path.read_text
+
+    def disappearing(path, *args, **kwargs):
+        if path.name == "status" and path.parent.name == "11":
+            raise ProcessLookupError(3, "No such process")
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", disappearing)
+    assert X.affinity_guard([10], proc) == [10]
+    with pytest.raises(Refused, match="CPU_CONFINEMENT_VIOLATED"):
+        X.affinity_guard([10, 11], proc)
+    (proc / "11").mkdir()
+    with pytest.raises(Refused, match="CPU_CONFINEMENT_VIOLATED"):
+        X.affinity_guard([10], proc)

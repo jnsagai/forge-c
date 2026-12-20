@@ -1467,7 +1467,7 @@ def affinity_guard(pids: list[int], proc: Path = Path("/proc")) -> list[int]:
         directory = proc / str(pid)
         try:
             status = (directory / "status").read_text()
-        except FileNotFoundError:
+        except (FileNotFoundError, ProcessLookupError):
             if pid not in pids and not directory.exists():
                 continue  # a transient descendant exited before this snapshot could examine it
             raise Refused("CPU_CONFINEMENT_VIOLATED", f"{pid}:unavailable") from None
@@ -2697,8 +2697,9 @@ def m0_item(row: dict, capture: dict, note: dict, *, harness, job: dict, rv=None
             return done("INSPECTION_UNREBUILDABLE", reason="H9")
         out["h9"] = {"spec": spec, "capture_sha256": target_sha256, "file": name, "at": at,
                      "rendered_shape_sha256": digest(item)}
+        target_body = json.dumps(target["request"]).encode()
     try:
-        out["h9"]["measured_input"] = fit(json.dumps(target["request"]).encode(), "inspector")
+        out["h9"]["measured_input"] = fit(target_body, "inspector")
     except Refused as exc:
         return done("INSPECTION_UNREBUILDABLE", reason="fit:" + (exc.detail or exc.code))
     return done("ELIGIBLE")
