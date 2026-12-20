@@ -2571,8 +2571,8 @@ def bound_ranged_operation_authority(bundle, operation, code, draft, issues):
     return result if not authority_issues({"authority": result}, code) else None
 
 
-def bound_ranged_authority_case(operation, code, draft, issues):
-    """Restore the case of the owning identifier in an otherwise exact authority locator."""
+def bound_ranged_authority_case(operation, code, draft, issues, *, bundle=None):
+    """Restore an owning identifier's case or an unambiguous lost separator in an exact authority locator."""
     if not code or not (authority := draft.get("authority")) or len(issues) != 1:
         return None
     location = re.fullmatch(r"([A-Za-z_]\w*):L(\d+)-L(\d+)", code["locator"])
@@ -2581,7 +2581,9 @@ def bound_ranged_authority_case(operation, code, draft, issues):
         return None
     alias = cited["symbol"]
     path = Path(code["path"])
-    if (alias == operation or alias.casefold() != operation.casefold()
+    same_spelling = alias.casefold() == operation.casefold()
+    unique_separator_correction = bundle is not None and unambiguous_operation_spelling(bundle, operation, code, alias)
+    if (alias == operation or not (same_spelling or unique_separator_correction)
             or cited["file"] not in {path.name, path.as_posix()} or (cited["start"], cited["end"]) != location.group(2, 3)
             or any(source["locator"].partition(":")[0] == alias for source in code.get("support", ()))
             or issues != authority_issues(draft, code)):
@@ -4027,7 +4029,9 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
 
             retry = {}
             if isinstance(runner, tasks.TaskRunner):
-                retry["verified_retry"] = lambda draft, pending: bound_ranged_authority_case(op, mat.get("code"), draft, pending)
+                retry["verified_retry"] = lambda draft, pending: bound_ranged_authority_case(
+                    op, mat.get("code"), draft, pending, bundle=bundle,
+                )
             fix = runner.perform(
                 "author",
                 f"attribute-uspec-{op}-{index}",
