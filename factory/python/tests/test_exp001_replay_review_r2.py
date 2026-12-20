@@ -583,3 +583,64 @@ def test_m0_checks_variant_before_reading_population(tmp_path, monkeypatch):
         X.run_m0(tmp_path / "root", "WO-FIXTURE-24", lane=tmp_path / "lane", state=tmp_path / "state",
                  rp_py=sys.executable, variant_repo=repo, variant_revision=bad, variant_record=record,
                  t0="2026-01-01T00:00:10Z")
+
+def test_production_monitor_tracks_current_order_and_rebaselines_successor(tmp_path):
+    from datetime import UTC, datetime, timedelta
+
+    lane, state = tmp_path / "lane", tmp_path / "state"
+    now = [datetime(2026, 12, 20, 12, tzinfo=UTC)]
+    monitor = X.CurrentProductionMonitor(lane, state, now=lambda: now[0])
+
+    def order(n, timestamp, wall_ms):
+        name = f"WO-FIXTURE-{n}"
+        directory = state / "workorders" / name / "detailed-design"
+        immutable_json(lane / "worker/commands" / f"{n:03}.json", {"work_order": name})
+        immutable_json(directory / "status.json", {"work_order": name, "state": "RUNNING"})
+        for i in range(5):
+            at = timestamp + timedelta(minutes=i)
+            immutable_json(directory / "tasks" / f"task{i}" / f"x.visit-{i}.json",
+                           {"at": at.isoformat().replace("+00:00", "Z"), "role": "swe3-author",
+                            "task": f"propose-uspec-Op{i}", "wall_ms": wall_ms})
+        return directory
+
+    old = order(27, now[0] - timedelta(hours=1), 1000)
+    base, _ = monitor()
+    assert monitor.order == "WO-FIXTURE-27" and list(base.values()) == [1000] and monitor.pause_reason is None
+    immutable_json(old / "offline_gap.json", {})
+    assert monitor() == ({}, {}) and monitor.pause_reason == "PRODUCTION_ORDER_UNAVAILABLE"
+    order(28, now[0] + timedelta(minutes=10), 2000)
+    assert monitor() == ({}, {}) and monitor.pause_reason == "PRODUCTION_SUCCESSOR_REBASELINE"
+    now[0] += timedelta(hours=1, minutes=59)
+    assert monitor() == ({}, {}) and monitor.pause_reason == "PRODUCTION_SUCCESSOR_REBASELINE"
+    now[0] += timedelta(minutes=1)
+    base, recent = monitor()
+    assert monitor.order == "WO-FIXTURE-28" and list(base.values()) == [2000]
+    assert not recent and monitor.pause_reason is None
+
+
+def test_periodic_sampler_records_without_a_send(monkeypatch):
+    import threading
+    monkeypatch.setattr(X, "MONITOR_INTERVAL_S", 0.01)
+
+    class Pacer:
+        sampling_guard = threading.RLock()
+        sample_error = None
+
+        def __init__(self):
+            self.calls = 0
+
+        def tick(self):
+            self.calls += 1
+
+    async def drive():
+        pacer, finished = Pacer(), asyncio.Event()
+        task = asyncio.create_task(X.periodic_samples(pacer, finished))
+        for _ in range(50):
+            if pacer.calls >= 2:
+                break
+            await asyncio.sleep(0.01)
+        finished.set()
+        await task
+        assert pacer.calls >= 2 and pacer.sample_error is None
+
+    asyncio.run(drive())

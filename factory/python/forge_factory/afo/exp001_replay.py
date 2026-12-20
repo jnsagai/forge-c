@@ -23,6 +23,7 @@ import re
 import stat
 import subprocess
 import sys
+import threading
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -1616,8 +1617,11 @@ class PreSendGuard:
         events = self.memory_events()
         before = self.events if self.events is not None else events
         base, recent = self.monitor() if self.monitor else ({}, {})
+        production_pause = getattr(self.monitor, "pause_reason", None)
         reasons = pause_reasons(base, recent, self.memory_full_avg60(), events["high"] > before["high"],
                                 not guard_services_inactive(self.run))
+        if production_pause:
+            reasons.append(production_pause)
         if events["max"] > before["max"]:
             reasons.append("MEMORY_MAX_EVENTS")
         self.events = events  # memory.events are compared with the previous check
@@ -2286,17 +2290,18 @@ async def start_lifetime(root: Path, k: int, workers, instance: dict, guard: Pre
     return record
 
 
-def production_monitor(order_dir: Path, start: str, *, window_s: int = 7200):
-    """Section 5.6: () -> (baseline, recent) for `PreSendGuard.monitor`. The baseline is the median wall_ms per
-    (role, kind) over the production order's visit notes in the 2 h before `start` (kinds with >= 5 notes); recent
-    are the notes after `start`, oldest first. Notes are read through the bounded reader, read-only."""
-    from datetime import datetime, timedelta
+def production_monitor(order_dir: Path, start: str, *, window_s: int = 7200, now=None):
+    """Read per-role/kind baseline and recent notes for a single verified production order."""
+    from datetime import timedelta
 
-    begin = (datetime.strptime(start, "%Y-%m-%dT%H:%M:%SZ") - timedelta(seconds=window_s)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    cutoff = datetime.strptime(begin, "%Y-%m-%dT%H:%M:%SZ").timestamp() - 3600
+    start_at = required_cutoff(start)
+    begin = start_at - timedelta(seconds=window_s)
+    clock = now or (lambda: datetime.now(timezone.utc))
+    cutoff = begin.timestamp() - 3600
 
-    def notes(since: str) -> list[dict]:
+    def notes(since):
         out = []
+        upper = clock()
         for path in Path(order_dir).glob("tasks/*/*.visit-*.json"):
             try:
                 if path.lstat().st_mtime < cutoff:
@@ -2304,20 +2309,89 @@ def production_monitor(order_dir: Path, start: str, *, window_s: int = 7200):
                 note = json.loads(_read_production(path))
             except (OSError, Refused, ValueError):
                 continue
-            if isinstance(note, dict) and str(note.get("at", "")) >= since:
+            at = utc_instant(note.get("at")) if isinstance(note, dict) else None
+            if at is not None and since <= at <= upper:
                 out.append(note)
-        return sorted(out, key=lambda note: str(note.get("at", "")))
+        return sorted(out, key=lambda note: utc_instant(note["at"]))
 
-    base = baseline([note for note in notes(begin) if str(note.get("at", "")) < start], begin)
+    base = baseline([note for note in notes(begin) if utc_instant(note["at"]) < start_at], "")
 
     def monitor():
         recent: dict = {}
-        for note in notes(start):
+        for note in notes(start_at):
             if type(note.get("wall_ms")) in (int, float):
                 recent.setdefault((note.get("role"), task_kind(note.get("task", ""))), []).append(note["wall_ms"])
         return base, recent
 
     return monitor
+
+
+@dataclass
+class CurrentProductionMonitor:
+    """Track the lane's admitted order and collect a fresh idle baseline after a successor."""
+    lane: Path
+    state: Path
+    now: object = field(default_factory=lambda: (lambda: datetime.now(timezone.utc)))
+    window_s: int = 7200
+    order: str | None = None
+    pause_reason: str | None = None
+    waiting_since: datetime | None = None
+    sample_at: datetime | None = None
+    reader: object = None
+    sample: tuple = field(default_factory=lambda: ({}, {}))
+    initial: bool = True
+
+    def active_order(self):
+        # The native worker's command order is authoritative; never choose a capture's historical order.
+        try:
+            commands = sorted((self.lane / "worker/commands").glob("*.json"))
+            if not commands:
+                return None
+            command = _read_json(commands[-1])
+            order = command.get("work_order")
+            if not isinstance(order, str) or not re.fullmatch(r"WO-[A-Z0-9-]+-\d+", order):
+                return None
+            directory = self.state / "workorders" / order / "detailed-design"
+            status = _read_json(directory / "status.json")
+            if (status.get("work_order") != order or status.get("state") not in {"RUNNING", "STAGE_COMPLETE"}
+                    or (directory / "offline_review.json").exists() or (directory / "offline_gap.json").exists()):
+                return None
+            return order, directory
+        except (OSError, Refused, ValueError, AttributeError):
+            return None
+
+    def __call__(self):
+        now = self.now()
+        active = self.active_order()
+        if active is None:
+            self.initial = False
+            self.pause_reason = "PRODUCTION_ORDER_UNAVAILABLE"
+            self.order = self.reader = self.sample_at = self.waiting_since = None
+            self.sample = ({}, {})
+            return self.sample
+        order, directory = active
+        if order != self.order:
+            self.order, self.reader, self.sample_at = order, None, None
+            self.sample = ({}, {})
+            self.waiting_since = None if self.initial else now
+            self.initial = False
+        if self.waiting_since is not None and (now - self.waiting_since).total_seconds() < self.window_s:
+            self.pause_reason = "PRODUCTION_SUCCESSOR_REBASELINE"
+            return self.sample
+        if self.reader is None:
+            self.reader = production_monitor(directory, now.isoformat().replace("+00:00", "Z"),
+                                             window_s=self.window_s, now=self.now)
+            self.waiting_since = None
+        if self.sample_at is None or (now - self.sample_at).total_seconds() >= MONITOR_INTERVAL_S:
+            self.sample = self.reader()
+            self.sample_at = now
+        if not self.sample[0]:
+            self.reader = self.sample_at = None
+            self.waiting_since = now
+            self.pause_reason = "PRODUCTION_BASELINE_UNAVAILABLE"
+        else:
+            self.pause_reason = None
+        return self.sample
 
 
 @dataclass
@@ -2331,9 +2405,18 @@ class Pacer:
     paused_since: float | None = None
     clear_since: float | None = None
     last_sample: float | None = None
+    sampling_guard: object = field(default_factory=threading.RLock, repr=False)
+    sample_error: Exception | None = None
 
     def sample(self) -> None:
         record = {"memory_events": self.guard.memory_events()}
+        monitor = getattr(self.guard, "monitor", None)
+        if monitor is not None:
+            base, recent = monitor()
+            record["production"] = {"order": getattr(monitor, "order", None),
+                                    "pause_reason": getattr(monitor, "pause_reason", None),
+                                    "baselined_kinds": len(base),
+                                    "recent_notes": sum(map(len, recent.values()))}
         for name in ("cpu", "memory", "io"):
             try:
                 record["pressure_" + name] = (self.guard.proc / "pressure" / name).read_text()
@@ -2347,31 +2430,50 @@ class Pacer:
         self.guard._record("sample", record)
 
     def tick(self) -> None:
-        now = self.clock()
-        if self.last_sample is None or now - self.last_sample >= MONITOR_INTERVAL_S:
-            self.sample()
-            self.last_sample = now
+        with self.sampling_guard:
+            now = self.clock()
+            if self.last_sample is None or now - self.last_sample >= MONITOR_INTERVAL_S:
+                self.sample()
+                self.last_sample = now
 
     def ready(self) -> bool:
-        reasons = self.guard.check()
-        now = self.clock()
-        if reasons:
-            self.paused_since = self.paused_since if self.paused_since is not None else now
-            self.clear_since = None
-            return False
-        if self.paused_since is not None:
-            self.clear_since = self.clear_since if self.clear_since is not None else now
-            if now - self.clear_since < RESUME_QUIET_S:
+        with self.sampling_guard:
+            if self.sample_error is not None:
+                raise StageStop("PRODUCTION_MONITOR_FAILED")
+            reasons = self.guard.check()
+            now = self.clock()
+            if reasons:
+                self.paused_since = self.paused_since if self.paused_since is not None else now
+                self.clear_since = None
                 return False
-            self.guard._record("resume", {"paused_s": round(now - self.paused_since, 1)})
-            self.paused_since = self.clear_since = None
-        return True
+            if self.paused_since is not None:
+                self.clear_since = self.clear_since if self.clear_since is not None else now
+                if now - self.clear_since < RESUME_QUIET_S:
+                    return False
+                self.guard._record("resume", {"paused_s": round(now - self.paused_since, 1)})
+                self.paused_since = self.clear_since = None
+            return True
 
     def wait(self) -> None:
         self.tick()
         while not self.ready():
             self.sleep(MONITOR_INTERVAL_S)
             self.tick()
+
+
+async def periodic_samples(pacer: Pacer, done: asyncio.Event) -> None:
+    """Keep resource and production evidence current during a long local rebuild or token measurement."""
+    while not done.is_set():
+        try:
+            await asyncio.to_thread(pacer.tick)
+        except Exception as exc:
+            with pacer.sampling_guard:
+                pacer.sample_error = exc
+            return
+        try:
+            await asyncio.wait_for(done.wait(), MONITOR_INTERVAL_S)
+        except TimeoutError:
+            continue
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -2663,12 +2765,14 @@ async def _m0_async(root: Path, k: int, config: dict) -> None:
                                              Path(config["variant_appendix"]))
     workers = replay_workers(root)
     clients = replay_clients(workers)
-    order_dir = Path(config["state"]) / "workorders" / config["orders"][-1] / "detailed-design"
+    monitor = CurrentProductionMonitor(Path(config["lane"]), Path(config["state"]))
     guard = PreSendGuard(root, pids=lambda: [os.getpid(), *(proc.pid for proc in workers.processes.values())],
-                         cgroup=unit_cgroup(), monitor=production_monitor(order_dir, _utc()))
+                         cgroup=unit_cgroup(), monitor=monitor)
     pacer = Pacer(guard)
     loop = asyncio.get_running_loop()
     guard.pre_start()
+    await asyncio.to_thread(pacer.wait)
+    guard.pre_start()  # a wait or rebaseline may have lasted long enough to change available memory
     async with workers.running():
         await start_lifetime(root, k, workers, workers.instance, guard)
 
@@ -2678,12 +2782,20 @@ async def _m0_async(root: Path, k: int, config: dict) -> None:
             _, measured, _ = asyncio.run_coroutine_threadsafe(transform(workers, clients, body, cap), loop).result()
             return measured["input_tokens"]
 
-        for order in config["orders"]:
-            variant = config.get("variants", {}).get(order) or [None, None]
-            await asyncio.to_thread(run_m0, root, order, lane=Path(config["lane"]), state=Path(config["state"]),
-                                    rp_py=config["rp_py"], variant_repo=Path(variant[0]) if variant[0] else None,
-                                    variant_revision=variant[1], fit=fit, t0=t0, variant_record=variant_record,
-                                    require_preseal=order == preseal_order)
+        done = asyncio.Event()
+        sampler = asyncio.create_task(periodic_samples(pacer, done))
+        try:
+            for order in config["orders"]:
+                variant = config["variants"][order]
+                await asyncio.to_thread(run_m0, root, order, lane=Path(config["lane"]), state=Path(config["state"]),
+                                        rp_py=config["rp_py"], variant_repo=Path(variant[0]),
+                                        variant_revision=variant[1], fit=fit, t0=t0, variant_record=variant_record,
+                                        require_preseal=order == preseal_order)
+        finally:
+            done.set()
+            await sampler
+        if pacer.sample_error is not None:
+            raise StageStop("PRODUCTION_MONITOR_FAILED")
 
 
 STAGE_RUNNERS = {"m0": m0_stage}
