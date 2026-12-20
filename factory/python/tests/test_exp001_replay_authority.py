@@ -168,3 +168,8 @@ def test_dry_run_under_a_real_waived_grant_and_the_per_send_recheck(root, monkey
     assert states == ["QUIESCENT", "REFUSED", "RESERVED", "SENT"]
     refusal = json.loads(next(ledger.rglob("*.REFUSED.json")).read_bytes())
     assert refusal["n"] is None and refusal["refusal_code"] == "AUTHORITY_UNAVAILABLE" and refusal["reserved"] is False
+
+def test_cross_mode_sample_with_matching_grant_is_refused(root):
+    grant(root)
+    X.immutable_json(root / "run/retrospective-registration.json", {"mode": "RETROSPECTIVE"})
+    assert _refused(root) == "AUTHORITY_RUNBOOK_MISMATCH"

@@ -430,7 +430,7 @@ def test_m0_item_eligible_runs_r1_r6_r3_r4_fit_and_h9(tmp_path):
     out, calls = _m0(tmp_path)
     assert out["code"] == "ELIGIBLE" and out["measured_input"] == 9000
     assert out["h9"] == {"spec": "USPEC-X-1-1", "capture_sha256": "b" * 64, "file": "i.json", "at": "2026",
-                         "measured_input": 9000, "rendered_shape_sha256": X.digest({
+                         "measured_input": 9000, "completion_tokens": None, "rendered_shape_sha256": X.digest({
                              "statement": "The HAL_FAKE_Op function shall return.", "authority": "fixture",
                              "oracle": "returns", "requirements": [], "unit": "SWU-X",
                              "operation": "HAL_FAKE_Op", "scenario": "fixture-scenario", "relation": "ARCHITECTURE_REFINEMENT"})}

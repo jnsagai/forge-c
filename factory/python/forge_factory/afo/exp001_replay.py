@@ -36,6 +36,8 @@ from .durable import Refused, canonical, digest, immutable_bytes, immutable_json
 # Identity and pre-registered constants (EXP-D4, EXP-D5, EXP-D6a, EXP-D16, EXP-D18, EXP-D21, EXP-D24).
 SAMPLE_SCHEMA = "forge-c/exp001-replay-sample/1"
 RESULT_SCHEMA = "forge-c/exp001-replay-result/1"
+RETROSPECTIVE_SAMPLE_SCHEMA = "forge-c/exp001-replay-sample/2"
+RETROSPECTIVE_RESULT_SCHEMA = "forge-c/exp001-replay-result/2"
 REFUSAL_SCHEMA = "forge-c/exp001-replay-refusal/1"
 CHAIN_SCHEMA = "forge-c/exp001-revision-chain/1"
 REPLAY_ID = "EXP-001-REPLAY-1"
@@ -493,6 +495,16 @@ def approved_retrospective_registration(root: Path, expected_sha256: str) -> dic
     return registration
 
 
+def registered_variant_record(registration: dict) -> dict:
+    repository = Path(__file__).resolve().parents[4]
+    folder = repository / "evidence/egm-hierarchical-mape-k/exp001-replay/variant"
+    record = approved_variant_record(folder / "variant-record.json", registration["variant_record_sha256"],
+                                     folder / "appendix-a-variant.md")
+    if record["approval"]["appendix_sha256"] != registration["appendix_sha256"]:
+        raise Refused("RETROSPECTIVE_REGISTRATION_INVALID", "appendix")
+    return record
+
+
 def retrospective_provenance(registration: dict) -> dict:
     """Record-level provenance; the sampling population projection remains unchanged."""
     return {"mode": "RETROSPECTIVE", "registration_sha256": digest(registration),
@@ -904,9 +916,22 @@ def validate_seal(manifest: dict) -> None:
         if not ok:
             raise Refused("SAMPLE_SEAL_INVALID", what)
 
-    need(isinstance(manifest, dict) and set(manifest) == SEAL_KEYS, "keys")
-    need(manifest["schema"] == SAMPLE_SCHEMA, "schema")
-    need(utc_instant(manifest["t0"]) is not None, "t0")
+    need(isinstance(manifest, dict), "keys")
+    if manifest.get("schema") == RETROSPECTIVE_SAMPLE_SCHEMA:
+        extra = {"mode", "historical_cutoffs", "registration_sha256", "registration_seal", "population_freeze_seal"}
+        need(set(manifest) == SEAL_KEYS - {"t0"} | extra, "keys")
+        need(manifest["mode"] == "RETROSPECTIVE", "mode")
+        need(all(isinstance(manifest[key], str) and _HEX64.fullmatch(manifest[key])
+                 for key in ("registration_sha256", "registration_seal", "population_freeze_seal")), "provenance")
+        cutoffs = manifest["historical_cutoffs"]
+        need(isinstance(cutoffs, dict) and len(cutoffs) == 2 and
+             all(re.fullmatch(r"WO-[A-Z0-9-]+-\d+", order) and isinstance(value, dict)
+                 and set(value) == {"state", "at"} and utc_instant(value["at"]) is not None
+                 for order, value in cutoffs.items()), "historical_cutoffs")
+    else:
+        need(set(manifest) == SEAL_KEYS, "keys")
+        need(manifest["schema"] == SAMPLE_SCHEMA, "schema")
+        need(utc_instant(manifest["t0"]) is not None, "t0")
     population = manifest["population"]
     need(isinstance(population, list) and population, "population")
     need(manifest["population_digest"] == digest(population), "population_digest")
@@ -917,9 +942,24 @@ def validate_seal(manifest: dict) -> None:
     # review D3: the cut points, strata, ranks and allocation are recomputed from the sealed population and the
     # sealed M0 measures (`m0`: order, native measured_input and hold of every eligible capture)
     m0 = manifest["m0"]
+    m0_keys = {"order", "measured_input", "hold"}
+    if manifest["schema"] == RETROSPECTIVE_SAMPLE_SCHEMA:
+        m0_keys |= {"answer_only_tokens", "inspector_measured_input", "gpu_inspector_completion_tokens"}
     need(isinstance(m0, dict) and set(m0) == eligible and all(
-        isinstance(row, dict) and set(row) == {"order", "measured_input", "hold"} and type(row["measured_input"]) is int
+        isinstance(row, dict) and set(row) == m0_keys and type(row["measured_input"]) is int
         and isinstance(row["order"], str) and type(row["hold"]) is bool for row in m0.values()), "m0")
+    if manifest["schema"] == RETROSPECTIVE_SAMPLE_SCHEMA:
+        need(all(0 <= row["measured_input"] <= CONTEXT - C_FLOOR and
+                 all(type(row[key]) is int and row[key] >= 0 for key in
+                     ("answer_only_tokens", "inspector_measured_input", "gpu_inspector_completion_tokens"))
+                 for row in m0.values()), "m0 measures")
+        need(manifest["C_A"] == author_cap([row["answer_only_tokens"] for row in m0.values()]), "C_A")
+        try:
+            expected_deadline = {**deadline_check([row["inspector_measured_input"] for row in m0.values()],
+                                                 [row["gpu_inspector_completion_tokens"] for row in m0.values()]), "ok": True}
+        except Refused:
+            raise Refused("SAMPLE_SEAL_INVALID", "deadline") from None
+        need(manifest["deadline"] == expected_deadline, "deadline evidence")
     cuts = terciles([row["measured_input"] for row in m0.values()])
     need(manifest["cut_points"] == {"measured_input": list(cuts)}, "cut_points")
     for row in population:
@@ -965,10 +1005,38 @@ def validate_seal(manifest: dict) -> None:
             need(isinstance(span, list) and len(span) == 2 and all(type(v) is int for v in span)
                  and 0 <= span[0] < span[1] <= len(body), f"{arm} span {key}")
             need(type(value["measured_input"]) is int and type(value["max_tokens"]) is int
-                 and value["measured_input"] + C_FLOOR <= CONTEXT and _HEX64.fullmatch(value["transformed_sha256"]),
+                 and (manifest["schema"] == RETROSPECTIVE_SAMPLE_SCHEMA or value["measured_input"] + C_FLOOR <= CONTEXT)
+                 and value["measured_input"] >= 0 and _HEX64.fullmatch(value["transformed_sha256"]),
                  f"{arm} transform {key}")
         need(item["control"]["max_tokens"] == item["variant"]["max_tokens"], "max_tokens " + key)
+        if manifest["schema"] == RETROSPECTIVE_SAMPLE_SCHEMA:
+            # Native measurement includes output-control fields. The final cap may legitimately change the
+            # measured input compared with the provisional M0 cap. M0 determines strata, final arms must fit.
+            need(all(0 < item[arm]["max_tokens"] <= manifest["C_A"]
+                     and item[arm]["measured_input"] + item[arm]["max_tokens"] <= CONTEXT
+                     for arm in ("control", "variant")), "cap " + key)
+            control, variant = (base64.b64decode(item[arm]["body_b64"], validate=True)
+                                for arm in ("control", "variant"))
+            c_start, c_end = item["control"]["span"]
+            v_start, v_end = item["variant"]["span"]
+            need(control[:c_start] == variant[:v_start] and control[c_end:] == variant[v_end:]
+                 and arms_differ_only_in_span(json.loads(control), json.loads(variant)), "R4 " + key)
     need(isinstance(manifest["gpu_transform"], dict) and manifest["gpu_transform"], "gpu_transform")
+    if manifest["schema"] == RETROSPECTIVE_SAMPLE_SCHEMA:
+        need({row["order"] for row in m0.values()} <= {order_label(order) for order in cutoffs},
+             "historical_order_membership")
+        by_order = {}
+        for sha in items:
+            by_order.setdefault(m0[sha]["order"], set()).add(sha)
+        need(set(manifest["gpu_transform"]) == set(by_order), "gpu_transform orders")
+        for order, record in manifest["gpu_transform"].items():
+            need(isinstance(record, dict) and isinstance(record.get("profile"), str)
+                 and isinstance(record.get("profile_sha256"), str) and _HEX64.fullmatch(record["profile_sha256"])
+                 and set(record.get("items", {})) == by_order[order], "gpu_transform " + order)
+            for entry in record["items"].values():
+                need(isinstance(entry, dict) and set(entry) == {"gpu_max_tokens", "reasoning_effort", "gpu_transformed_sha256"}
+                     and type(entry["gpu_max_tokens"]) is int and isinstance(entry["gpu_transformed_sha256"], str)
+                     and _HEX64.fullmatch(entry["gpu_transformed_sha256"]), "gpu_transform item " + order)
     need(type(manifest["C_A"]) is int and manifest["C_A"] >= C_A_MIN and manifest["C_I"] == C_I, "caps")
     need(manifest["constants"] == SEAL_CONSTANTS, "constants")
     need(type(manifest["simulation_seed"]) is int, "simulation_seed")
@@ -976,13 +1044,83 @@ def validate_seal(manifest: dict) -> None:
     need(isinstance(deadline, dict) and deadline.get("ok") is True, "deadline")
 
 
+def verify_sample_provenance(root: Path, manifest: dict) -> None:
+    if manifest.get("schema") == SAMPLE_SCHEMA:
+        registration = root / "run/retrospective-registration.json"
+        frozen_path = root / "frozen-inputs/manifest.json"
+        if registration.exists() or registration.is_symlink() or (
+                (frozen_path.exists() or frozen_path.is_symlink())
+                and read_frozen_manifest(root, verify_objects=False).get("mode") == "RETROSPECTIVE"):
+            raise Refused("SAMPLE_SEAL_CHANGED", "replay mode")
+    elif manifest.get("schema") == RETROSPECTIVE_SAMPLE_SCHEMA:
+        frozen = read_frozen_manifest(root)
+        if (frozen["seal"] != manifest["population_freeze_seal"] or any(
+                frozen.get(key) != manifest[key] for key in ("mode", "historical_cutoffs", "registration_sha256",
+                                                             "registration_seal"))):
+            raise Refused("SAMPLE_SEAL_CHANGED", "population")
+        registration = approved_retrospective_registration(root, manifest["registration_sha256"])
+        if (frozen["variant_record_sha256"] != registration["variant_record_sha256"]
+                or manifest["variant_record"] != registered_variant_record(registration)):
+            raise Refused("SAMPLE_SEAL_CHANGED", "variant")
+        if (frozen["orders"] != registration["orders"] or frozen["preseal_order"] != registration["orders"][0]
+                or required_cutoff(registration["registered_at"]) >= required_cutoff(frozen["freeze_started"])
+                or any(frozen.get(key) != value for key, value in retrospective_provenance(registration).items())):
+            raise Refused("SAMPLE_SEAL_CHANGED", "registration")
+        records, input_rows, items = reconcile_m0_population(root, frozen, registration)
+        require_preseal_proof(frozen, records, input_rows, items)
+        rows, assessments = [], {}
+        for order, record in records.items():
+            if record.get("preseal") or any(row["code"] == "M0_NOT_RUN" for row in record["population"]):
+                raise Refused("SAMPLE_SEAL_CHANGED", "incomplete M0")
+            for row in record["population"]:
+                rows.append(dict(row))
+                if row["code"] != "ELIGIBLE":
+                    continue
+                sha = row["capture_sha256"]
+                m0 = items[(order, sha)]
+                assessments[sha] = {"order": order_label(order), "measured_input": m0["measured_input"],
+                                    "hold": operation_hold(root, frozen, order, m0["h9"]["spec"]),
+                                    "inspector_measured_input": m0["h9"]["measured_input"],
+                                    "gpu_inspector_completion_tokens": m0["h9"]["completion_tokens"],
+                    "answer_only_tokens": m0["answer_only_tokens"]}
+        if set(assessments) != set(manifest["m0"]):
+            raise Refused("SAMPLE_SEAL_CHANGED", "M0 census")
+        for sha, expected in assessments.items():
+            if any(manifest["m0"][sha].get(key) != value for key, value in expected.items()):
+                raise Refused("SAMPLE_SEAL_CHANGED", "M0 census measurement")
+        cuts = terciles([row["measured_input"] for row in assessments.values()])
+        for row in rows:
+            if row["code"] == "ELIGIBLE":
+                measured = assessments[row["capture_sha256"]]
+                row["stratum"] = stratum(measured["order"], tercile(measured["measured_input"], cuts), measured["hold"])
+        expected, population_digest, _ = freeze(rows)
+        if expected != manifest["population"] or population_digest != manifest["population_digest"]:
+            raise Refused("SAMPLE_SEAL_CHANGED", "M0 census uniformity")
+        by_label = {order_label(order): order for order in registration["orders"]}
+        for sha, item in manifest["items"].items():
+            order = by_label.get(manifest["m0"][sha]["order"])
+            if registration["revisions"].get(order) != {"rp": item["Rp"], "rv": item["Rv"]}:
+                raise Refused("SAMPLE_SEAL_CHANGED", "revisions")
+            m0 = items[(order, sha)]
+            capture = json.loads(frozen_object(root, sha))
+            if (m0.get("capture_sha256") != sha or m0.get("code") != "ELIGIBLE"
+                    or m0.get("r1_verified") is not True or m0.get("r6_verified") is not True
+                    or m0.get("variant_body_sha256") != item["variant"]["body_sha256"]
+                    or m0.get("span_c") != item["control"]["span"] or m0.get("span_v") != item["variant"]["span"]
+                    or m0.get("note_sha256") != item["note_sha256"]
+                    or m0["h9"]["capture_sha256"] != item["h9"]["capture_sha256"] or m0["h9"]["spec"] != item["h9"]["spec"]
+                    or hashlib.sha256(json.dumps(capture["request"]).encode()).hexdigest() != item["control"]["body_sha256"]):
+                raise Refused("SAMPLE_SEAL_CHANGED", "M0 treatment")
+
+
 def seal(root: Path, manifest: dict) -> str:
     """Publish the sample manifest once (mode 0400, nlink 1) after `validate_seal`; returns the sha256 of its
     bytes. Only a dry-run manifest skips the field check."""
-    if manifest.get("schema") != SAMPLE_SCHEMA:
+    if manifest.get("schema") not in (SAMPLE_SCHEMA, RETROSPECTIVE_SAMPLE_SCHEMA):
         raise Refused("SAMPLE_SCHEMA_INVALID")
-    if manifest.get("dry_run") is not True:
+    if manifest.get("schema") == RETROSPECTIVE_SAMPLE_SCHEMA or manifest.get("dry_run") is not True:
         validate_seal(manifest)
+    verify_sample_provenance(root, manifest)
     path = root / "sample/manifest.json"
     sealed = immutable_json(path, manifest)
     return sealed
@@ -998,8 +1136,11 @@ def read_seal(root: Path, expected_sha256: str | None = None) -> tuple[dict, str
     if expected_sha256 is not None and sealed != expected_sha256:
         raise Refused("SAMPLE_SEAL_CHANGED", "digest")
     manifest = json.loads(raw)
-    if canonical(manifest) != raw or manifest.get("schema") != SAMPLE_SCHEMA:
+    if canonical(manifest) != raw or manifest.get("schema") not in (SAMPLE_SCHEMA, RETROSPECTIVE_SAMPLE_SCHEMA):
         raise Refused("SAMPLE_SEAL_CHANGED", "bytes")
+    if manifest.get("schema") == RETROSPECTIVE_SAMPLE_SCHEMA:
+        validate_seal(manifest)
+    verify_sample_provenance(root, manifest)
     if _STAGE_ACTIVE and manifest.get("dry_run"):
         raise Refused("SAMPLE_SEAL_CHANGED", "dry run")
     return manifest, sealed
@@ -2399,7 +2540,28 @@ def rebuild_inspector(job):
     return out
 
 
-print(json.dumps({"rebuild_author": rebuild_author, "rebuild_inspector": rebuild_inspector}[job["kind"]](job)))
+def gpu_transform(job):
+    """Section 2 R7 (information only): at Rp, the order's own profile (`_sha256` must equal `profile_sha256`) and
+    Rp's `sanitize_request` of each captured body: gpu_max_tokens, reasoning_effort, gpu_transformed_sha256."""
+    from forge_factory import llm_gateway
+    from forge_factory.afo.durable import digest
+    from forge_factory.lrtx import profile as profiles
+    from forge_factory.lrtx.swe3_order import load_order
+
+    order = load_order(Path(job["order_dir"]))
+    selected = profiles.load(order["profile"])
+    assert selected["_sha256"] == order["profile_sha256"], "PROFILE_CHANGED"
+    out = {"profile": order["profile"], "profile_sha256": order["profile_sha256"], "items": {}}
+    for key, body in sorted(job["bodies"].items()):
+        gpu = llm_gateway.sanitize_request(json.loads(body), policy=selected["gateway"]["reasoning"])
+        out["items"][key] = {"gpu_max_tokens": gpu.get("max_tokens"), "reasoning_effort": gpu.get("reasoning_effort"),
+                             "gpu_transformed_sha256": digest(gpu)}
+    _tracked_only()
+    return out
+
+
+print(json.dumps({"rebuild_author": rebuild_author, "rebuild_inspector": rebuild_inspector,
+                  "gpu_transform": gpu_transform}[job["kind"]](job)))
 '''
 
 
@@ -2972,7 +3134,7 @@ def h9_shape_matches(item: dict, rendered: list[dict], unit: dict, operation: st
 
 
 def m0_item(row: dict, capture: dict, note: dict, *, harness, job: dict, rv=None, targets=(), fit=None,
-            work=nullcontext) -> dict:
+            answer_tokens=None, work=nullcontext) -> dict:
     """Rules 6-10 for one rule-1-5-eligible capture; the first that fails gives the code. `harness(revision_key,
     job)` runs the Rp harness (`rp` or `rv`); `fit(body, role)` measures a body on the running CPU worker and returns
     its native `measured_input` (rule 9 and the Inspector fit) or raises Refused."""
@@ -3018,7 +3180,10 @@ def m0_item(row: dict, capture: dict, note: dict, *, harness, job: dict, rv=None
     with work():
         if variant["body"].encode() != spliced:
             return done("INSTRUCTION_SPAN_INVALID", reason="R4")
-        out.update(span_v=list(span_v), variant_body_sha256=hashlib.sha256(spliced).hexdigest())
+        import base64
+
+        out.update(span_v=list(span_v), variant_body_sha256=hashlib.sha256(spliced).hexdigest(),
+                   variant_body_b64=base64.b64encode(spliced).decode())
         if fit is None:
             return done("M0_NOT_RUN", reason="FIT_NOT_MEASURED")
     try:  # rule 9
@@ -3042,20 +3207,26 @@ def m0_item(row: dict, capture: dict, note: dict, *, harness, job: dict, rv=None
     with work():
         if not r1_holds(rebuilt_i, target):
             return done("INSPECTION_UNREBUILDABLE", reason="H9")
+        usage = (target.get("reply") or {}).get("usage") or {}
         out["h9"] = {"spec": spec, "capture_sha256": target_sha256, "file": name, "at": at,
-                     "rendered_shape_sha256": digest(item)}
+                     "rendered_shape_sha256": digest(item), "completion_tokens": usage.get("completion_tokens")}
         target_body = json.dumps(target["request"]).encode()
     try:
         out["h9"]["measured_input"] = fit(target_body, "inspector")
     except Refused as exc:
         return done("INSPECTION_UNREBUILDABLE", reason="fit:" + (exc.detail or exc.code))
+    if answer_tokens is not None:
+        count = answer_tokens(reply.get("text", ""))
+        if type(count) is not int or count < 0:
+            raise Refused("SEAL_TOKENIZATION_INVALID")
+        out["answer_only_tokens"] = count
     return done("ELIGIBLE")
 
 
 def run_m0(root: Path, order: str, *, lane: Path, state: Path, rp_py: str, variant_repo: Path | None = None,
            variant_revision: str | None = None, fit=None, t0: str, limit: int | None = None,
            harness=None, variant_record: dict | None = None, require_preseal: bool = False,
-           work=None, frozen_seal: str | None = None, registration: dict | None = None) -> dict:
+           work=None, frozen_seal: str | None = None, registration: dict | None = None, answer_tokens=None) -> dict:
     """M0 for one order (section 1 rules 1-10, EXP-D28): resolve Rp, clone it (and Rv) into ROOT/rp, build the
     workspace stub, read the population (rules 1-5), run the pre-seal R1 check on the earliest eligible capture, then
     rules 6-10 per capture. Writes `ROOT/m0/<order>/<capture_sha256>.json` per eligible-by-content capture and
@@ -3091,7 +3262,7 @@ def run_m0(root: Path, order: str, *, lane: Path, state: Path, rp_py: str, varia
                 notes.setdefault(path.parent.name, []).extend(bounded_notes([_read_json(path)], cutoff))
         rows = population(captures, notes, t0, expected_order=order if registration is not None else None)
         record = {"order": order, "t0": t0, "chain": {k: chain.get(k) for k in ("revision", "case", "source", "kind", "code", "detail")},
-                  "codes": {}, "items": []}
+                  "rv": variant_revision, "codes": {}, "items": []}
         if _STAGE_ACTIVE:
             record["population_freeze_seal"] = frozen_seal
             if registration is not None:
@@ -3155,7 +3326,7 @@ def run_m0(root: Path, order: str, *, lane: Path, state: Path, rp_py: str, varia
             job = {"order_dir": str(order_dir), "design_receipt": str(design_file), "unit": unit, "op": row["op"],
                    "workspace": str(root / "rp-ws" / order), "run": str(root / "rp-runs/m0" / row["capture_sha256"][:16])}
         item = m0_item(row, capture, note, harness=run, job=job, rv="rv" if "rv" in clones else None,
-                       targets=targets.get(row["op"], ()), fit=fit, work=work)
+                       targets=targets.get(row["op"], ()), fit=fit, answer_tokens=answer_tokens, work=work)
         with work():
             if first and require_preseal:
                 # EXP-D19 applies to the designated r24 control; another order's failed item is local.
@@ -3176,6 +3347,365 @@ def run_m0(root: Path, order: str, *, lane: Path, state: Path, rp_py: str, varia
         record["population"] = [{key: row[key] for key in ("capture_sha256", "file", "code")} for row in rows]
         immutable_json(root / "m0" / f"{order}.json", record)
         return record
+
+
+SIMULATION_TAG = b"forge-c/exp001-replay-simulation/1\x00"
+
+
+class NotFeasible(Refused):
+    """EXP-D17/EXP-D18/EXP-D19: the seal is refused; `summary` is the NOT_FEASIBLE_ON_REPLAY result content."""
+
+    def __init__(self, code: str, summary: dict):
+        super().__init__(code, summary.get("detail", ""))
+        self.summary = summary
+
+
+def order_label(order: str) -> str:
+    """The stratum's order key: `WO-...-24` -> `r24`."""
+    return "r" + order.rsplit("-", 1)[-1]
+
+
+async def tokenize_answer(client, text: str) -> int:
+    response = await client.post("/tokenize", json={"content": text})
+    response.raise_for_status()
+    tokens = response.json().get("tokens")
+    if not isinstance(tokens, list) or not all(type(token) is int for token in tokens):
+        raise Refused("SEAL_TOKENIZATION_INVALID")
+    return len(tokens)
+
+
+class SealMeasures:
+    """Paced native R5 measurements on the CPU workers."""
+    native = True
+
+    def __init__(self, workers, clients, loop, work):
+        self.workers, self.clients, self.loop, self.work = workers, clients, loop, work
+
+    async def transform(self, body: bytes, cap: int, *, max_tokens: int | None = None):
+        with self.work():
+            pending = asyncio.run_coroutine_threadsafe(
+                transform(self.workers, self.clients, body, cap, max_tokens=max_tokens), self.loop)
+            return await asyncio.wrap_future(pending)
+
+    async def answer_tokens(self, text: str) -> int:
+        with self.work():
+            pending = asyncio.run_coroutine_threadsafe(
+                tokenize_answer(self.clients[self.workers.models["author"]], text), self.loop)
+            return await asyncio.wrap_future(pending)
+
+
+class FakeSealMeasures:
+    """Model-free stand-in (dry seals and tests only): the fake worker and `fake_measure`; never under a stage."""
+    native = False
+
+    def __init__(self):
+        from ..lrtx.compute_profile import REFERENCE_MODELS
+
+        self.workers, self.measure = FakeWorkers(dict(REFERENCE_MODELS)), fake_measure()
+
+    async def transform(self, body: bytes, cap: int, *, max_tokens: int | None = None):
+        return await transform(self.workers, None, body, cap, measure=self.measure, max_tokens=max_tokens)
+
+    async def answer_tokens(self, text: str) -> int:
+        return len(text.encode()) // 4 + 1
+
+
+async def _arms(measures, control: bytes, variant: bytes, cap: int) -> dict:
+    """R5 for one item: both arms transformed with the same cap; if the measured inputs give different
+    `max_tokens`, both use the smaller; the transformed bodies must differ only in `messages[1].content`."""
+    (bc, mc, sc), (bv, mv, sv) = await measures.transform(control, cap), await measures.transform(variant, cap)
+    if bc["max_tokens"] != bv["max_tokens"]:
+        limit = min(bc["max_tokens"], bv["max_tokens"])
+        (bc, mc, sc), (bv, mv, sv) = (await measures.transform(control, cap, max_tokens=limit),
+                                      await measures.transform(variant, cap, max_tokens=limit))
+    if not arms_differ_only_in_span(bc, bv):
+        raise Refused("R5_ARMS_DIFFER")
+    return {"control": (mc["input_tokens"], bc["max_tokens"], sc), "variant": (mv["input_tokens"], bv["max_tokens"], sv)}
+
+
+def operation_hold(root: Path, frozen: dict, order: str, spec: str) -> bool:
+    """USPEC individual reviews are technical hold groups under the native disposition rule."""
+    if not re.fullmatch(r"USPEC-[A-Z]+-[0-9]+-[0-9]{5,}", spec):
+        raise Refused("SEAL_H9_SPEC_INVALID", spec)
+    prefix = spec[:-3]
+    task = re.compile(r"inspect-" + re.escape(prefix) + r"[0-9]{3}-[0-9]+")
+    for row in frozen["entries"][order]["inspection_receipts"]:
+        if not task.fullmatch(row["task"]):
+            continue
+        receipt = json.loads(frozen_object(root, row["sha256"]))
+        if any(isinstance(value, dict) and value.get("status") == "FINDING"
+               for value in receipt["answer"].values()):
+            return True
+    return False
+
+
+def reconcile_m0_population(root: Path, frozen: dict, registration: dict | None):
+    """Reconcile the entire frozen census with the immutable order and individual M0 records."""
+    records, input_rows, m0_items = {}, {}, {}
+    for order in frozen["orders"]:
+        raw = _read_production(root / "m0" / f"{order}.json", MAX_RECORD, immutable=True)
+        record = json.loads(raw)
+        if (canonical(record) != raw or record.get("order") != order
+                or record.get("t0") != frozen_order_cutoff(frozen, order)
+                or record.get("population_freeze_seal") != frozen["seal"]
+                or registration is not None and any(record.get(key) != value
+                for key, value in retrospective_provenance(registration).items())):
+            raise Refused("SEAL_M0_BINDING_CHANGED", order)
+        cutoff = frozen_order_cutoff(frozen, order)
+        captures, notes = frozen_order_inputs(root, order, cutoff, frozen["seal"])
+        expected_order = order if registration is not None else None
+        original = population(captures, notes, cutoff, expected_order=expected_order)
+        actual = record["population"]
+        if (len(original) != len(actual) or any(
+                any(before[key] != after[key] for key in ("capture_sha256", "file"))
+                or before["code"] != "ELIGIBLE" and before["code"] != after["code"]
+                for before, after in zip(original, actual))):
+            raise Refused("SEAL_M0_POPULATION_CHANGED", order)
+        counts = {}
+        for row in actual:
+            counts[row["code"]] = counts.get(row["code"], 0) + 1
+        if counts != record["codes"]:
+            raise Refused("SEAL_M0_POPULATION_CHANGED", order)
+        expected_items = []
+        for before, after in zip(original, actual):
+            if before["code"] != "ELIGIBLE":
+                continue
+            code = after["code"]
+            if record["chain"].get("code"):
+                item_path = root / "m0" / order / f"{after['capture_sha256']}.json"
+                if code != "BUNDLE_UNREBUILDABLE" or item_path.exists() or item_path.is_symlink():
+                    raise Refused("SEAL_M0_POPULATION_CHANGED", order)
+                continue
+            if code == "M0_NOT_RUN":
+                continue
+            if code not in ("ELIGIBLE", "BUNDLE_UNREBUILDABLE", "INSTRUCTION_SPAN_INVALID", "CONTEXT_DOES_NOT_FIT",
+                            "INSPECTION_UNREBUILDABLE", "INSPECTION_TARGET_ABSENT"):
+                raise Refused("SEAL_M0_POPULATION_CHANGED", order)
+            sha = after["capture_sha256"]
+            item_raw = _read_production(root / "m0" / order / f"{sha}.json", MAX_CAPTURE, immutable=True)
+            item = json.loads(item_raw)
+            if (canonical(item) != item_raw or item.get("schema") != M0_SCHEMA
+                    or item.get("capture_sha256") != sha or item.get("file") != after["file"]
+                    or item.get("op") != before["op"] or item.get("code") != code):
+                raise Refused("SEAL_M0_ITEM_CHANGED", sha)
+            expected_items.append({"capture_sha256": sha, "code": code})
+            m0_items[(order, sha)] = item
+        item_paths = {path.name for path in (root / "m0" / order).glob("*.json")}
+        if record["items"] != expected_items or item_paths != {f"{item['capture_sha256']}.json" for item in expected_items}:
+            raise Refused("SEAL_M0_POPULATION_CHANGED", order)
+        if registration is not None and not record["chain"].get("code") and (
+                registration["revisions"][order] != {"rp": record["chain"].get("revision"), "rv": record.get("rv")}):
+            raise Refused("SEAL_M0_BINDING_CHANGED", order)
+        records[order] = record
+        input_rows[order] = (original, notes, h9_targets(captures, cutoff, expected_order=expected_order))
+    return records, input_rows, m0_items
+
+
+def require_preseal_proof(frozen: dict, records: dict, input_rows: dict, items: dict) -> None:
+    order = frozen["preseal_order"]
+    designated = records[order]
+    proof = designated.get("preseal_proof", {})
+    first = next((row for row in input_rows[order][0] if row["code"] == "ELIGIBLE"), None)
+    if (designated.get("preseal") or proof.get("r1_verified") is not True or proof.get("r6_verified") is not True
+            or first is None or proof.get("capture_sha256") != first["capture_sha256"]
+            or not isinstance(proof.get("capture_sha256"), str) or not _HEX64.fullmatch(proof["capture_sha256"])):
+        raise Refused("SEAL_PRESEAL_PROOF_MISSING")
+    item = items.get((order, proof["capture_sha256"]), {})
+    if (item.get("capture_sha256") != proof["capture_sha256"] or item.get("r1_verified") is not True
+            or item.get("r6_verified") is not True):
+        raise Refused("SEAL_PRESEAL_PROOF_MISSING")
+
+
+async def build_seal(root: Path, orders: list[str], *, variant_record: dict, measures,
+                     gpu, registration: dict | None = None, work=None) -> dict:
+    """Section 1 Seal from the M0 records under `ROOT/m0` (rules 1-8 and 10 done by `run_m0`):
+    1. rule 9 fit (the control after R5 with the provisional cap `C_A_MIN`: `measured_input + C_floor <= 32768`, else
+       `CONTEXT_DOES_NOT_FIT`), the H9 Inspector fit, the answer-only length and the hold, per eligible capture;
+    2. tercile cut points over the eligible `measured_input`, strata `r<order>|T<n>|HOLD/CLEAR`;
+    3. freeze -> digest -> nonce -> rank keys -> `allocate` (B24, A6, B32 extras);
+    4. `C_A` (EXP-D16) and the deadline check (EXP-D18);
+    5. R5 for both arms of every A6 and B32 item with `C_A`, and the R7 GPU record per order (`gpu(order, bodies)`);
+    6. the manifest, checked with `validate_seal`. Nothing is written: `seal()` publishes it.
+    Raises NotFeasible (`R1_PRESEAL_FAILED`, `NOT_FEASIBLE_ON_REPLAY`, `DEADLINE_INSUFFICIENT`) with the counts."""
+    import base64
+
+    if _STAGE_ACTIVE and (not isinstance(measures, SealMeasures) or work is None):
+        raise Refused("REPLAY_INJECTION_REFUSED", "seal_measures")
+    work = work or nullcontext
+    root = Path(root)
+    with work():
+        frozen = read_frozen_manifest(root)
+        if (frozen["orders"] != orders or
+                (registration is not None) != (frozen.get("mode") == "RETROSPECTIVE")
+                or registration is not None and
+                any(frozen.get(key) != value for key, value in retrospective_provenance(registration).items())):
+            raise Refused("POPULATION_FREEZE_BINDING_CHANGED")
+        if registration is not None and (variant_record != registered_variant_record(registration)
+                                         or frozen["variant_record_sha256"] != registration["variant_record_sha256"]):
+            raise Refused("RETROSPECTIVE_REGISTRATION_INVALID", "variant")
+        provenance = ({"schema": RETROSPECTIVE_RESULT_SCHEMA, **retrospective_provenance(registration),
+                       "population_freeze_seal": frozen["seal"]} if registration is not None else
+                      {"schema": RESULT_SCHEMA, "t0": frozen["t0"]})
+        rows, eligible, chains = [], [], {}
+        records, input_rows, m0_items = reconcile_m0_population(root, frozen, registration)
+        # The designated pre-seal result must be evaluated before incomplete-item handling.
+        designated = records[frozen["preseal_order"]]
+        if designated.get("preseal"):
+            counts, assessments = {}, []
+            for order in orders:
+                for code, count in records[order]["codes"].items():
+                    counts[code] = counts.get(code, 0) + count
+                for row in records[order]["population"]:
+                    if row["code"] == "ELIGIBLE":
+                        item = m0_items[(order, row["capture_sha256"])]
+                        assessments.append((order, item["measured_input"], operation_hold(root, frozen, order, item["h9"]["spec"])))
+            strata = {}
+            if assessments:
+                cuts = terciles([measured for _, measured, _ in assessments])
+                for order, measured, hold in assessments:
+                    label = stratum(order_label(order), tercile(measured, cuts), hold)
+                    strata[label] = strata.get(label, 0) + 1
+            raise NotFeasible("R1_PRESEAL_FAILED", {**provenance, "decision": "NOT_FEASIBLE_ON_REPLAY",
+                                                     "code": "R1_PRESEAL_FAILED", "orders": orders,
+                                                     "preseal": designated["preseal"], "codes": counts,
+                                                     "eligible": len(assessments), "per_stratum": strata})
+        require_preseal_proof(frozen, records, input_rows, m0_items)
+
+    for order in orders:
+        record = records[order]
+        if any(row["code"] == "M0_NOT_RUN" for row in record["population"]):
+            raise Refused("SEAL_M0_INCOMPLETE", order)  # a bounded qualification run is never sealed
+        chains[order] = (record["chain"].get("revision"), record.get("rv"))
+        captures = {row["file"]: row["sha256"] for row in frozen["entries"][order]["captures"]}
+        for row in record["population"]:
+            out = {"capture_sha256": row["capture_sha256"], "code": row["code"], "file": row["file"]}
+            rows.append(out)
+            if row["code"] != "ELIGIBLE":
+                continue
+            sha = row["capture_sha256"]
+            with work():
+                item = m0_items[(order, sha)]
+                if item.get("r1_verified") is not True or item.get("r6_verified") is not True:
+                    raise Refused("SEAL_M0_ITEM_CHANGED", sha)
+                if captures.get(row["file"]) != sha:
+                    raise Refused("SEAL_CAPTURE_CHANGED", row["file"])
+                raw = frozen_object(root, sha)
+                if hashlib.sha256(raw).hexdigest() != sha:
+                    raise Refused("SEAL_CAPTURE_CHANGED", row["file"])
+                capture = json.loads(raw)
+                _, notes, targets = input_rows[order]
+                linked = linked_notes(capture, notes.get(capture["task"], []))
+                if len(linked) != 1 or digest(linked[0]) != item["note_sha256"] or item["op"] != capture["task"].removeprefix("propose-uspec-"):
+                    raise Refused("SEAL_M0_NOTE_CHANGED", sha)
+                control = json.dumps(capture["request"]).encode()
+                variant = base64.b64decode(item["variant_body_b64"], validate=True)
+                if hashlib.sha256(variant).hexdigest() != item["variant_body_sha256"]:
+                    raise Refused("SEAL_VARIANT_BODY_CHANGED", sha)
+                candidates = targets.get(item["op"], [])
+                if not candidates or (candidates[0][0], candidates[0][2], candidates[0][5], digest(candidates[0][4])) != (
+                        item["h9"]["spec"], item["h9"]["file"], item["h9"]["capture_sha256"],
+                        item["h9"]["rendered_shape_sha256"]):
+                    raise Refused("SEAL_H9_BINDING_CHANGED", sha)
+                if captures.get(item["h9"]["file"]) != item["h9"]["capture_sha256"]:
+                    raise Refused("SEAL_CAPTURE_CHANGED", item["h9"]["file"])
+                target_raw = frozen_object(root, item["h9"]["capture_sha256"])
+                if hashlib.sha256(target_raw).hexdigest() != item["h9"]["capture_sha256"]:
+                    raise Refused("SEAL_CAPTURE_CHANGED", item["h9"]["file"])
+                target = json.loads(target_raw)
+            _, fit, _ = await measures.transform(control, C_A_MIN)
+            _, fit_i, _ = await measures.transform(json.dumps(target["request"]).encode(), C_I)
+            with work():
+                if (type(item.get("measured_input")) is not int or type(item["h9"].get("measured_input")) is not int
+                        or fit["input_tokens"] != item["measured_input"]
+                        or fit_i["input_tokens"] != item["h9"]["measured_input"]
+                        or item["measured_input"] + C_FLOOR > CONTEXT):
+                    raise Refused("SEAL_M0_MEASUREMENT_CHANGED", sha)
+                completion = item["h9"].get("completion_tokens")
+                if (type(completion) is not int or completion < 0
+                        or completion != ((target.get("reply") or {}).get("usage") or {}).get("completion_tokens")):
+                    raise Refused("SEAL_GPU_COMPLETION_MISSING", item["h9"]["file"])
+            with work():
+                hold = operation_hold(root, frozen, order, item["h9"]["spec"])
+            text = (capture.get("reply") or {}).get("text", "")
+            if registration is not None:
+                answer = item.get("answer_only_tokens")
+                if (type(answer) is not int or answer < 0 or
+                        item.get("answer_only_text_sha256") != hashlib.sha256(text.encode()).hexdigest()):
+                    raise Refused("SEAL_M0_ANSWER_MEASUREMENT_CHANGED", sha)
+            else:
+                answer = await measures.answer_tokens(text)
+            eligible.append({"row": out, "order": order, "item": item, "control": control, "variant": variant,
+                             "measured_input": fit["input_tokens"], "inspector_input": fit_i["input_tokens"],
+                             "gpu_completion": completion, "answer": answer, "hold": hold})
+
+    def summary(code, **extra):
+        codes: dict = {}
+        for row in rows:
+            codes[row["code"]] = codes.get(row["code"], 0) + 1
+        strata: dict = {}
+        for e in eligible:
+            strata[e["row"].get("stratum")] = strata.get(e["row"].get("stratum"), 0) + 1
+        return {**provenance, "decision": "NOT_FEASIBLE_ON_REPLAY", "code": code,
+                "orders": orders, "codes": codes, "eligible": len(eligible), "per_stratum": strata, **extra}
+
+    with work():
+        if not eligible:
+            raise NotFeasible("NOT_FEASIBLE_ON_REPLAY", summary("NOT_FEASIBLE_ON_REPLAY"))
+        cuts = terciles([e["measured_input"] for e in eligible])
+        for e in eligible:
+            e["row"]["stratum"] = stratum(order_label(e["order"]), tercile(e["measured_input"], cuts), e["hold"])
+        if len(eligible) < B_SIZE:
+            raise NotFeasible("NOT_FEASIBLE_ON_REPLAY", summary("NOT_FEASIBLE_ON_REPLAY"))
+        frozen_population, population_digest, seed = freeze(rows)
+        by = {e["row"]["capture_sha256"]: e for e in eligible}
+        try:
+            allocation = allocate([{"capture_sha256": sha, "stratum": e["row"]["stratum"], "rank": rank_key(seed, sha)}
+                                   for sha, e in by.items()])
+        except Refused as exc:
+            raise NotFeasible(exc.code, summary(exc.code, detail=exc.detail)) from None
+        c_a = author_cap([e["answer"] for e in eligible])
+        try:
+            deadline = {**deadline_check([e["inspector_input"] for e in eligible],
+                                         [e["gpu_completion"] for e in eligible]), "ok": True}
+        except Refused as exc:
+            raise NotFeasible(exc.code, summary(exc.code, detail=exc.detail)) from None
+    items, bodies = {}, {}
+    for sha in allocation["A6"] + allocation["B32"]:
+        e = by[sha]
+        try:
+            arms = await _arms(measures, e["control"], e["variant"], c_a)
+        except Refused as exc:
+            raise Refused(exc.code, sha) from None
+        record = {"Rp": chains[e["order"]][0], "Rv": chains[e["order"]][1], "capture_sha256": sha,
+                  "note_sha256": e["item"]["note_sha256"], "arm_first": arm_first(seed, sha),
+                  "h9": {"capture_sha256": e["item"]["h9"]["capture_sha256"], "spec": e["item"]["h9"]["spec"]}}
+        for arm, body, span in (("control", e["control"], e["item"]["span_c"]),
+                                ("variant", e["variant"], e["item"]["span_v"])):
+            measured, max_tokens, transformed = arms[arm]
+            record[arm] = {"body_b64": base64.b64encode(body).decode(), "body_sha256": hashlib.sha256(body).hexdigest(),
+                           "span": list(span), "measured_input": measured, "max_tokens": max_tokens,
+                           "transformed_sha256": transformed}
+        items[sha] = record
+        bodies.setdefault(e["order"], {})[sha] = e["control"].decode()
+    gpu_transform = {order_label(order): gpu(order, bodies[order])
+                     for order in orders if order in bodies}
+    with work():
+        manifest = {**provenance, "schema": RETROSPECTIVE_SAMPLE_SCHEMA if registration is not None else SAMPLE_SCHEMA,
+                    "population": frozen_population, "population_digest": population_digest,
+                    "nonce": seed.hex(), "nonce_derivation": NONCE_DERIVATION,
+                    "cut_points": {"measured_input": list(cuts)}, "A6": allocation["A6"], "B24": allocation["B24"],
+                    "B32": allocation["B32"], "stage_a_reduced": allocation["stage_a_reduced"],
+                    "extras": allocation["extras"], "variant_record": variant_record,
+                    "variant_record_sha256": digest(variant_record), "items": items, "gpu_transform": gpu_transform,
+                    "C_A": c_a, "C_I": C_I, "constants": dict(SEAL_CONSTANTS),
+                    "simulation_seed": int.from_bytes(hashlib.sha256(SIMULATION_TAG + seed).digest()[:8], "big"),
+                    "deadline": deadline,
+                    "m0": {sha: {"order": order_label(e["order"]), "measured_input": e["measured_input"], "hold": e["hold"],
+                                 **({"answer_only_tokens": e["answer"], "inspector_measured_input": e["inspector_input"],
+                                     "gpu_inspector_completion_tokens": e["gpu_completion"]} if registration is not None else {})}
+                           for sha, e in by.items()}}
+        validate_seal(manifest)
+    return manifest
 
 
 def unit_cgroup(proc: Path = Path("/proc")) -> Path:
@@ -3318,6 +3848,11 @@ async def _m0_async(root: Path, k: int, config: dict) -> None:
                         _, measured, _ = asyncio.run_coroutine_threadsafe(transform(workers, clients, body, cap), loop).result()
                         return measured["input_tokens"]
 
+                def answer_tokens(text: str) -> int:
+                    with pacer.work():
+                        return asyncio.run_coroutine_threadsafe(
+                            tokenize_answer(clients[workers.models["author"]], text), loop).result()
+
                 for order in config["orders"]:
                     variant = config["variants"][order]
                     await asyncio.to_thread(run_m0, root, order, lane=Path(config["lane"]), state=Path(config["state"]),
@@ -3325,7 +3860,8 @@ async def _m0_async(root: Path, k: int, config: dict) -> None:
                                             variant_revision=variant[1], fit=fit,
                                             t0=frozen_order_cutoff(frozen, order) if _STAGE_ACTIVE else t0,
                                             variant_record=variant_record, require_preseal=order == preseal_order,
-                                            work=pacer.work, frozen_seal=frozen_seal, registration=registration)
+                                            work=pacer.work, frozen_seal=frozen_seal, registration=registration,
+                                            answer_tokens=answer_tokens)
             finally:
                 done.set()
                 await sampler  # worker PID inventory must stay live until the sampler has stopped
@@ -3339,7 +3875,136 @@ async def _m0_async(root: Path, k: int, config: dict) -> None:
         raise pacer.sample_error
 
 
-STAGE_RUNNERS = {"m0": m0_stage}
+def gpu_records(root: Path, *, rp_py: str, lane: Path, state: Path, work):
+    def run(order: str, bodies: dict) -> dict:
+        with work():
+            record = _read_json(Path(root) / "m0" / f"{order}.json")
+            revision = record["chain"]["revision"]
+            job = {"kind": "gpu_transform", "order_dir": str(Path(state) / "workorders" / order / "detailed-design"),
+                   "bodies": bodies}
+            return run_harness(rp_py, Path(root) / "rp" / revision[:12], revision, job,
+                               pycache=Path(root) / "pycache" / ("gpu-" + order), state=Path(root) / "rp-state",
+                               protected=[str(lane), str(state)], writable=[str(root)], interpreter_root=root)
+    return run
+
+
+def seal_stage(root: Path, lifetime: int | None) -> None:
+    root = Path(root)
+    config = {}
+    try:
+        config = _read_json(root / "run/seal.json")
+        if not isinstance(config, dict):
+            raise Refused("SEAL_CONFIGURATION_INVALID")
+        asyncio.run(_seal_async(root, lifetime or 1, config))
+    except Exception as exc:
+        registration_path = root / "run/retrospective-registration.json"
+        try:
+            available_frozen = read_frozen_manifest(root, verify_objects=False)
+        except (Refused, OSError):
+            available_frozen = {}
+        retrospective = (isinstance(config, dict) and config.get("mode") == "RETROSPECTIVE"
+                         or registration_path.exists() or registration_path.is_symlink()
+                         or available_frozen.get("mode") == "RETROSPECTIVE")
+        retired = isinstance(exc, RetireLifetime)
+        result = {"schema": RETROSPECTIVE_RESULT_SCHEMA if retrospective else RESULT_SCHEMA,
+                  "decision": None if retired else "INCONCLUSIVE", "status": "RETIRED" if retired else "INCOMPLETE",
+                  "stage": "seal", "code": getattr(exc, "code", type(exc).__name__)}
+        if retrospective:
+            result["mode"] = "RETROSPECTIVE"
+            try:
+                if available_frozen.get("mode") != "RETROSPECTIVE":
+                    raise Refused("POPULATION_FREEZE_BINDING_CHANGED")
+                result.update({key: available_frozen[key] for key in
+                               ("historical_cutoffs", "registration_sha256", "registration_seal")})
+                result["population_freeze_seal"] = available_frozen["seal"]
+                if not registration_path.is_file():
+                    result["missing_prerequisite"] = "VALID_REGISTRATION"
+            except (Refused, OSError):
+                result["missing_prerequisite"] = "VALID_FROZEN_POPULATION"
+                try:
+                    record = read_frozen_record(registration_path, MAX_RECORD)
+                    registration = approved_retrospective_registration(root, digest(record))
+                    result.update(retrospective_provenance(registration))
+                except (Refused, OSError):
+                    result["missing_prerequisite"] = "VALID_REGISTRATION_AND_FROZEN_POPULATION"
+        immutable_json(root / "result" / f"seal-refusal-{lifetime or 1}.json", result)
+        raise
+
+
+async def _seal_async(root: Path, k: int, config: dict) -> None:
+    variant_record = approved_variant_record(Path(config["variant_record"]), config["variant_record_sha256"],
+                                             Path(config["variant_appendix"]))
+    registration = None
+    if config.get("mode", "PROSPECTIVE") == "RETROSPECTIVE":
+        registration = approved_retrospective_registration(root, config.get("retrospective_registration_sha256"))
+        if (registration["orders"] != config["orders"] or registration["variant_record_sha256"] != config["variant_record_sha256"]
+                or registration["appendix_sha256"] != variant_record["approval"]["appendix_sha256"]):
+            raise Refused("RETROSPECTIVE_REGISTRATION_INVALID")
+    elif config.get("mode", "PROSPECTIVE") != "PROSPECTIVE" or "retrospective_registration_sha256" in config:
+        raise Refused("RETROSPECTIVE_REGISTRATION_INVALID")
+    frozen = read_frozen_manifest(root, verify_objects=False)
+    if (frozen["variant_record_sha256"] != config["variant_record_sha256"]
+            or frozen["orders"] != config["orders"]
+            or (registration is not None) != (frozen.get("mode") == "RETROSPECTIVE")
+            or registration is not None and
+            any(frozen.get(key) != value for key, value in retrospective_provenance(registration).items())):
+        raise Refused("POPULATION_FREEZE_BINDING_CHANGED")
+    interpreters = bind_replay_interpreters(root, config["rp_py"], initial=k == 1)
+    immutable_json(root / "run/interpreter-lifetimes" / f"{k}.json",
+                   {"lifetime": k, "interpreters_sha256": digest(interpreters)})
+    workers = replay_workers(root)
+    clients = replay_clients(workers)
+    monitor = CurrentProductionMonitor(Path(config["lane"]), Path(config["state"]), initial=k == 1)
+    guard = PreSendGuard(root, pids=lambda: [os.getpid(), *(proc.pid for proc in workers.processes.values())],
+                         cgroup=unit_cgroup(), monitor=monitor)
+    pacer = Pacer(guard)
+    monitor.idle = lambda: not pacer.work_inflight
+    loop = asyncio.get_running_loop()
+    guard.pre_start()
+    await asyncio.to_thread(pacer.wait)
+    done = asyncio.Event()
+    sampler = asyncio.create_task(periodic_samples(pacer, done))
+    try:
+        guard.pre_start()
+        with pacer.sampling_guard:
+            pacer.loading = True
+            pacer.work_inflight = True
+        async with workers.running():
+            try:
+                await start_lifetime(root, k, workers, workers.instance, guard)
+                with pacer.sampling_guard:
+                    pacer.loading = False
+                    pacer.work_inflight = False
+                await asyncio.to_thread(pacer.wait)
+                measures = SealMeasures(workers, clients, loop, pacer.work)
+                gpu = gpu_records(root, rp_py=config["rp_py"], lane=Path(config["lane"]),
+                                  state=Path(config["state"]), work=pacer.work)
+                def build_and_publish():
+                    try:
+                        manifest = asyncio.run(build_seal(root, config["orders"], variant_record=variant_record,
+                                                          measures=measures, gpu=gpu, registration=registration,
+                                                          work=pacer.work))
+                    except NotFeasible as exc:
+                        with pacer.work():
+                            immutable_json(root / "result/not-feasible.json", exc.summary)
+                    else:
+                        with pacer.work():
+                            seal(root, manifest)
+                await asyncio.to_thread(build_and_publish)
+            finally:
+                done.set()
+                await sampler
+    finally:
+        with pacer.sampling_guard:
+            pacer.loading = False
+            pacer.work_inflight = False
+        done.set()
+        await sampler
+    if pacer.sample_error is not None:
+        raise pacer.sample_error
+
+
+STAGE_RUNNERS = {"m0": m0_stage, "seal": seal_stage}
 
 
 PROBE_WORKER_PROMPT = "Once upon a time"
