@@ -1,0 +1,29 @@
+diff --git factory/python/forge_factory/lrtx/swe3_design.py factory/python/forge_factory/lrtx/swe3_design.py
+index 326035442a8f4b50bc57b26fd582dae845a74a6e..b15c729ae80da0814ff2b86bc1a1540c313df30c 100644
+--- factory/python/forge_factory/lrtx/swe3_design.py
++++ factory/python/forge_factory/lrtx/swe3_design.py
+@@ -3464,15 +3464,15 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
+     full_material = [*op_material(bundle, unit, op), design_input]
+     material = full_material
+     proposal_instructions = (
+-        f"Specify {op} for the downstream unit-test author. Supply typed clauses for each technical obligation. "
+-        "Use separate items for independently observable "
+-        "behaviors, including normal, boundary, invalid-input and error paths when supported. Specify conditions and "
+-        "expected register values/masks, status, state, ordering, unchanged outputs or callbacks as applicable. Give "
+-        "each item an independent test oracle and locator. Cover every directly allocated SWR across this operation's "
+-        "items. Assign an SWR to an item only when that item's behavior refines it. For an architecture-derived "
+-        "obligation, use an empty requirements list and cite its approved scenario, applicable design decision and "
+-        "authoritative implementation, even when other items for the operation refine an SWR. Do not copy code into "
+-        "the expected result. Distinguish invalid inputs that are outside the contract from implemented handling. " + EARS_FORMAT
++        f"Specify {op} for its unit-test author. Use typed clauses for every technical obligation. "
++        "Give each independently observable behavior its own item: normal, boundary, invalid-input and error paths "
++        "where supported. State conditions and, as applicable, expected register values/masks, status, state, "
++        "ordering, unchanged outputs or callbacks. Each item needs its own test oracle and locator. Cover every "
++        "directly allocated SWR across the items; assign an SWR only to an item whose behavior refines it. For an "
++        "architecture-derived obligation, leave the requirements list empty and cite its approved scenario, "
++        "applicable design decision and authoritative implementation, even if other items refine an SWR. Never "
++        "copy code into the expected result. Keep invalid inputs outside the contract separate from implemented "
++        "handling. " + EARS_FORMAT
+     )
+     proposal_schema = tasks.obj(items=tasks.array(spec_item_schema(direct), 1))
+     options = {"criteria": author_rules(bundle), "repair": repair}
