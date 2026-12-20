@@ -18,6 +18,8 @@ Core scope includes operational self-healing, resource self-management, product 
 
 **Owner clarification — continuous operation:** the factory MUST operate 24/7 with no autonomous global stop on job failure, empty queue, Qwen limitation or campaign completion. Extend existing AFO/systemd/supervisor capabilities with durable waiting, recovery and fair continuation. Service lifetime is independent of finite engineering budgets and job outcomes. Preserve authenticated operator shutdown and fail-closed admission. See [continuous-operation.md](continuous-operation.md).
 
+**Owner clarification — same-order recovery (2026-12-20):** The Supervisor and Maintainer shall prefer safe, qualified in-place recovery of an active run before successor admission across SWE.1–SWE.6. Maintain the native identity, approved checkpoints and independent acceptance gates. Record a justified fallback when same-order continuation is unavailable. See [the mandatory same-order procedure](continuous-operation.md#same-order-recovery-before-successor-admission-owner-decision-2026-12-20).
+
 Automatic persistent source/skill/prompt/workflow deployment is excluded under AFO-FR-053. [Future worker promotion](future-worker-promotion.md) is a proposal-only deliverable, not a core runtime capability or a prerequisite for completing this feature. No production release/safety approval is automated.
 
 ## Evidence baseline
