@@ -1,0 +1,244 @@
+"""EXP-001 launcher (contract revision 3, section 5.1, EXP-D1/D20/D21): a private CPU managed instance at ROOT.
+
+It reuses `stack._in_ns`, `stack._ns_identity`, `stack._save_services`, `provider_process.capture/stop` and
+`durable.immutable_json`; `stack.py` stays byte-identical and Fabro, `compute_service`, the gateway and every
+`forge-*` unit are never started or touched. The namespace and capture primitives are injectable so the tests run
+the exact step order without namespaces.
+"""
+from __future__ import annotations
+
+import fcntl
+import hashlib
+import json
+import os
+import stat
+import subprocess
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+from .durable import Refused, digest, immutable_json
+
+QUALIFICATION_BASE = Path("/mnt/data/forge-c-egm-qualification-20261218")
+PRODUCTION_ROOT = Path("/mnt/data/forge-c")
+RUNTIME_SOURCE = QUALIFICATION_BASE / "exp001-private/run/compute-runtime.json"
+DRIVER_PY = str(QUALIFICATION_BASE / "scratch/toolchains/qualification-venv312/bin/python")
+RP_PY = "/mnt/data/forge-c/swe1-fabro-20261031/lrtx/venv/bin/python"
+PROFILE_KEYS = {"context_tokens": 32768, "job_deadline_s": 10800}
+FORBIDDEN_ARGV = ("fabro", "compute_service", "llm_gateway", "ollama")
+UNSAFE_ENV = ("PYTHONHOME", "PYTHONSTARTUP", "PYTHONUSERBASE")
+STACK_PATH = Path(__file__).resolve().parents[1] / "lrtx/stack.py"
+
+
+def preconditions(root: Path, code: Path, *, base: Path = QUALIFICATION_BASE, production: Path = PRODUCTION_ROOT,
+                  runtime_source: Path = RUNTIME_SOURCE) -> dict:
+    """Step 1: a private root below the qualification base, no production overlap, a clean R_code clone and a byte
+    copy of the private runtime record."""
+    from ..lrtx.profile import _overlap
+
+    root = Path(root)
+    info = os.lstat(root)
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700:
+        raise Refused("REPLAY_ROOT_NOT_PRIVATE")
+    if root.resolve() != root or not root.is_relative_to(base) or root == base:
+        raise Refused("REPLAY_ROOT_OUTSIDE_BASE")
+    if _overlap(root, production.resolve()):
+        raise Refused("REPLAY_ROOT_PRODUCTION_OVERLAP")
+    status = subprocess.run(["git", "status", "--porcelain", "--untracked-files=normal"], cwd=code,
+                            env={"PATH": "/usr/bin:/bin", "GIT_OPTIONAL_LOCKS": "0"}, capture_output=True, timeout=60)
+    if status.returncode != 0 or status.stdout:
+        raise Refused("REPLAY_CODE_NOT_CLEAN")
+    copy = root / "run/compute-runtime.json"
+    try:
+        copied, original = copy.read_bytes(), runtime_source.read_bytes()
+    except OSError:
+        raise Refused("REPLAY_RUNTIME_COPY_MISSING") from None
+    if copied != original or stat.S_IMODE(os.lstat(copy).st_mode) != 0o400:
+        raise Refused("REPLAY_RUNTIME_COPY_MISSING")
+    return {"runtime_sha256": hashlib.sha256(copied).hexdigest()}
+
+
+def environment(root: Path, code: Path, profile: dict) -> dict:
+    """Step 2: the explicit environment; nothing else is inherited."""
+    managed = profile.get("managed_compute") or {}
+    root_env = (profile.get("deployment") or {}).get("root_env")
+    if Path(managed.get("default_root", "")) != Path(root):
+        raise Refused("REPLAY_PROFILE_ROOT_MISMATCH")
+    env = {"PATH": "/usr/bin:/bin", "HOME": str(root), "LC_ALL": "C.UTF-8", "FORGE_DURABLE_AUTONOMY": "1",
+           "FORGE_OPERATIONS_INTENT": str(root / "state/afo/replay-intent"), "FORGE_OPERATIONS_PROFILE": "cpu",
+           "FORGE_REPO_ROOT": str(code), "FORGE_STATE_DIR": str(root / "state"), "FORGE_DATA_ROOT": str(root),
+           "CUDA_VISIBLE_DEVICES": "-1", "GIT_OPTIONAL_LOCKS": "0", "PYTHONPATH": str(code / "factory/python")}
+    if root_env:
+        env[root_env] = str(root)
+    if set(env) & set(UNSAFE_ENV) or {key for key in env if key.startswith("GIT_")} != {"GIT_OPTIONAL_LOCKS"}:
+        raise Refused("REPLAY_ENVIRONMENT_INVALID")
+    return env
+
+
+def outer_holder_argv(root: Path) -> list[str]:
+    """Step 3: the CPU outer holder of `stack._start` (loopback-only network namespace)."""
+    return ["setsid", "unshare", "--user", "--map-current-user", "--keep-caps", "--net", "--fork", "bash", "-c",
+            f"ip link set lo up && echo $$ > {root}/run/holder.pid && exec sleep infinity"]
+
+
+PROVIDER_HOLDER_ARGV = ["unshare", "--user", "--map-current-user", "--keep-caps", "--mount", "--pid", "--fork",
+                        "--mount-proc", "--kill-child=SIGKILL", "sleep", "infinity"]
+
+
+def driver_argv(root: Path, stage: str, lifetime: int, python: str = DRIVER_PY) -> list[str]:
+    """Step 6 (EXP-D20): no `-I`; `-s -B` and an empty pycache prefix outside the code tree, per lifetime."""
+    return [python, "-s", "-B", "-X", f"pycache_prefix={root}/pycache/driver-{lifetime}", "-m",
+            "forge_factory.afo.exp001_replay", stage, "--root", str(root)]
+
+
+def unit_argv(stage: str, env: dict, launcher: list[str]) -> list[str]:
+    """Section 5.5 (EXP-D11, EXP-D21): memory only through the unit; CPU and I/O through inherited affinity."""
+    out = ["systemd-run", "--user", f"--unit=forge-exp001-replay-{stage}", "--slice=forge-exp001-replay.slice",
+           "-p", "MemoryHigh=84G", "-p", "MemoryMax=92G", "-p", "MemorySwapMax=0", "-p", "Nice=10"]
+    for key, value in sorted(env.items()):
+        out += ["-E", f"{key}={value}"]
+    return [*out, "--", "taskset", "-c", "4-23", "ionice", "-c3", *launcher]
+
+
+def profile_patch(text: str, root: Path) -> str:
+    """Section 5.3: the replay profile copy differs from cpu.yaml in exactly three `managed_compute` keys."""
+    import yaml
+
+    data = yaml.safe_load(text)
+    managed = data["managed_compute"]
+    changed = {**PROFILE_KEYS, "default_root": str(root)}
+    if not all(key in managed for key in changed):
+        raise Refused("REPLAY_PROFILE_KEYS_MISSING")
+    lines, done = [], set()
+    for line in text.splitlines(keepends=True):
+        stripped = line.strip()
+        key = stripped.partition(":")[0]
+        if line.startswith("  ") and not line.startswith("   ") and key in changed and key not in done:
+            line = f"  {key}: {changed[key]}\n"
+            done.add(key)
+        lines.append(line)
+    out = "".join(lines)
+    after = yaml.safe_load(out)
+    if done != set(changed) or {**data, "managed_compute": {**managed, **changed}} != after:
+        raise Refused("REPLAY_PROFILE_PATCH_INVALID")
+    return out
+
+
+def stack_sha256() -> str:
+    return hashlib.sha256(STACK_PATH.read_bytes()).hexdigest()
+
+
+def lifetime_record(k: int, instance: dict, receipts: dict, *, previous: dict | None = None, quiet: dict | None = None,
+                    cause: str | None = None) -> dict:
+    record = {"k": k, "provider_instance_sha256": digest(instance), "worker_receipts": receipts,
+              "started_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+    if k > 1:
+        if previous is None or quiet is None or not cause:
+            raise Refused("REPLAY_LIFETIME_PROOF_REQUIRED")
+        record.update(previous_instance_sha256=digest(previous), quiet=quiet, retirement_cause=cause)
+    return record
+
+
+@dataclass
+class Primitives:
+    """The namespace and capture calls (real by default); tests replace them with recording fakes."""
+    popen: object = subprocess.Popen
+    in_ns: object = None
+    ns_identity: object = None
+    save_services: object = None
+    capture: object = None
+    stop: object = None
+    process_identity: object = None
+    serving_instance: object = None
+
+    def __post_init__(self):
+        from ..lrtx import provider_process, stack
+
+        self.in_ns = self.in_ns or stack._in_ns
+        self.ns_identity = self.ns_identity or stack._ns_identity
+        self.save_services = self.save_services or stack._save_services
+        self.capture = self.capture or provider_process.capture
+        self.stop = self.stop or provider_process.stop
+        self.process_identity = self.process_identity or stack.process_identity
+        self.serving_instance = self.serving_instance or (lambda: stack.serving_instance(stack.settings("cpu")))
+
+
+def _wait_pid(path: Path, seconds: float = 5.0) -> int:
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        try:
+            return int(path.read_text().strip())
+        except (OSError, ValueError):
+            time.sleep(0.05)
+    raise Refused("REPLAY_HOLDER_NOT_STARTED")
+
+
+def launch(root: Path, code: Path, stage: str, profile: dict, *, runtime_sha256: str, prim: Primitives | None = None,
+           lifetimes: int = 8, python: str = DRIVER_PY) -> dict:
+    """Steps 3-7 under an exclusive launcher lock: holders, capture, driver lifetimes, retirement and restart."""
+    for word in FORBIDDEN_ARGV:
+        if any(word in part for part in [*driver_argv(root, stage, 1, python), *PROVIDER_HOLDER_ARGV]):
+            raise Refused("REPLAY_FORBIDDEN_PROCESS")
+    prim = prim or Primitives()
+    env = environment(root, code, profile)
+    (root / "run").mkdir(mode=0o700, exist_ok=True)
+    lock = os.open(root / "run/launcher.lock", os.O_RDWR | os.O_CREAT, 0o600)
+    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    before = stack_sha256()
+    try:
+        services = root / "services.json"
+        holder = None
+        if services.is_file():
+            prior = json.loads(services.read_bytes())
+            pid = (prior.get("holder") or {}).get("pid")
+            if pid and prior.get("holder_identity") and prim.process_identity(pid) == prior["holder_identity"]:
+                holder = pid
+        if holder is None:
+            prim.popen(outer_holder_argv(root), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL, env=env)
+            holder = _wait_pid(root / "run/holder.pid")
+        history, previous, quiet, cause = [], None, None, None
+        for k in range(1, lifetimes + 1):
+            proc = prim.in_ns(holder, PROVIDER_HOLDER_ARGV, env, root / "logs/provider-holder.log", root)
+            serving_holder = {"pid": proc.pid, "identity": prim.ns_identity(proc.pid, holder)}
+            prim.save_services(root, {"holder": {"pid": holder}, "holder_identity": prim.process_identity(holder),
+                                      "serving_holder": serving_holder, "processes": {}})
+            deadline = time.monotonic() + 3
+            while True:
+                try:
+                    instance = prim.capture(root, profile="cpu", profile_sha256=profile["_sha256"], parent_pid=proc.pid,
+                                            outer_pid=holder, cpu_runtime_ref={
+                                                "path": str(root / "run/compute-runtime.json"),
+                                                "sha256": runtime_sha256})
+                    break
+                except Refused:
+                    if time.monotonic() >= deadline:
+                        raise
+                    time.sleep(0.05)
+            immutable_json(root / "run/provider-instances" / f"{digest(instance)}.json", instance)
+            prim.save_services(root, {"holder": {"pid": holder}, "holder_identity": prim.process_identity(holder),
+                                      "serving_instance": instance, "serving_holder": serving_holder, "processes": {}})
+            if prim.serving_instance() != instance:
+                raise Refused("REPLAY_SERVING_INSTANCE_MISMATCH")
+            record = lifetime_record(k, instance, {}, previous=previous, quiet=quiet, cause=cause)
+            immutable_json(root / "ledger/lifetimes" / f"{k}.json", record)
+            history.append(record)
+            pycache = root / f"pycache/driver-{k}"
+            pycache.mkdir(parents=True, exist_ok=False)
+            driver = prim.in_ns(holder, driver_argv(root, stage, k, python), env, root / "logs/replay-driver.log",
+                                root, serving=instance)
+            status = driver.wait()
+            if status == 0:
+                return {"state": "COMPLETE", "lifetimes": history}
+            if status != 75:  # EX_TEMPFAIL: the driver retired the lifetime (finished(False) or custody)
+                return {"state": "INCOMPLETE", "lifetimes": history, "driver_status": status}
+            proof = prim.stop(instance, fenced_effect=lambda: None)
+            if not proof:
+                return {"state": "INCOMPLETE", "lifetimes": history, "reason": "QUIET_PROOF_MISSING"}
+            previous, quiet, cause = instance, proof, "RETIRED"
+        return {"state": "INCOMPLETE", "lifetimes": history, "reason": "LIFETIMES_EXHAUSTED"}
+    finally:
+        if stack_sha256() != before:
+            raise Refused("REPLAY_STACK_CHANGED")
+        fcntl.flock(lock, fcntl.LOCK_UN)
+        os.close(lock)

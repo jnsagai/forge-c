@@ -1,0 +1,118 @@
+"""EXP-001 sections 5.5, 5.6 and 9 (test 10): the bounded production reader, the CPU-confinement and GPU-device
+guards on a fake /proc, the guard-service check, the pause rule and its baseline, the interpreter identity and the
+dry-run CLI. Model-free; nothing outside tmp_path is read or written."""
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+
+import pytest
+from forge_factory.afo import exp001_replay as X
+from forge_factory.afo.durable import Refused
+
+
+def test_bounded_reader_refuses_links_fifos_directories_and_oversize(tmp_path):
+    good = tmp_path / "a.json"
+    good.write_bytes(b"x" * 100)
+    assert X._read_production(good, 100) == b"x" * 100
+    os.symlink(good, tmp_path / "link")
+    os.mkfifo(tmp_path / "fifo")
+    (tmp_path / "dir").mkdir()
+    for name, code in (("link", "PRODUCTION_READ_REFUSED"), ("fifo", "PRODUCTION_READ_REFUSED"),
+                       ("dir", "PRODUCTION_READ_REFUSED"), ("missing", "PRODUCTION_READ_REFUSED")):
+        with pytest.raises(Refused) as exc:
+            X._read_production(tmp_path / name, 100)
+        assert exc.value.code == code, name
+    with pytest.raises(Refused) as exc:
+        X._read_production(good, 99)
+    assert exc.value.code == "PRODUCTION_READ_TOO_LARGE"
+
+
+def fake_proc(tmp_path, cpus: dict[int, str], children: dict[int, list[int]], fds: dict[int, list[str]] = None):
+    proc = tmp_path / "proc"
+    for pid, cpu in cpus.items():
+        task = proc / str(pid) / "task" / str(pid)
+        task.mkdir(parents=True)
+        (task / "children").write_text(" ".join(map(str, children.get(pid, []))))
+        (proc / str(pid) / "status").write_text(f"Name:\tx\nCpus_allowed:\tffffff\nCpus_allowed_list:\t{cpu}\n")
+        (proc / str(pid) / "fd").mkdir()
+        for n, target in enumerate((fds or {}).get(pid, [])):
+            os.symlink(target, proc / str(pid) / "fd" / str(n))
+    return proc
+
+
+def test_affinity_guard_covers_the_whole_tree(tmp_path):
+    proc = fake_proc(tmp_path / "a", {10: "4-23", 11: "4-23", 12: "4-23"}, {10: [11], 11: [12]})
+    assert X.affinity_guard([10], proc) == [10, 11, 12]
+    proc = fake_proc(tmp_path / "b", {10: "4-23", 11: "4-23", 12: "0-23"}, {10: [11], 11: [12]})
+    with pytest.raises(Refused) as exc:
+        X.affinity_guard([10], proc)
+    assert (exc.value.code, exc.value.detail) == ("CPU_CONFINEMENT_VIOLATED", "12:0-23")
+    proc = fake_proc(tmp_path / "c", {10: "4-22"}, {})
+    with pytest.raises(Refused):
+        X.affinity_guard([10], proc)
+
+
+def test_nvidia_fd_guard(tmp_path):
+    proc = fake_proc(tmp_path / "a", {10: "4-23", 11: "4-23"}, {10: [11]}, {11: ["/dev/null", "/tmp/x"]})
+    X.nvidia_fd_guard([10], proc)
+    proc = fake_proc(tmp_path / "b", {10: "4-23", 11: "4-23"}, {10: [11]}, {11: ["/dev/nvidiactl"]})
+    with pytest.raises(Refused) as exc:
+        X.nvidia_fd_guard([10], proc)
+    assert (exc.value.code, exc.value.detail) == ("GPU_DEVICE_OPEN", "11")
+
+
+@pytest.mark.parametrize("stdout,inactive", [("inactive\ninactive\n", True), ("failed\ninactive\n", True),
+                                             ("active\ninactive\n", False), ("inactive\n", False), ("", False)])
+def test_guard_services(stdout, inactive):
+    seen = []
+
+    def run(argv, **kw):
+        seen.append(argv)
+        return subprocess.CompletedProcess(argv, 3, stdout, "")
+
+    assert X.guard_services_inactive(run) is inactive
+    assert seen == [["systemctl", "--user", "is-active", *X.GUARD_SERVICES]]
+
+
+def test_baseline_and_pause_rule():
+    notes = [{"at": f"2026-12-19T0{i}:00Z", "role": "author", "task": "propose-uspec-HAL_X", "wall_ms": 100 + i}
+             for i in range(6)]
+    notes += [{"at": "2026-12-18T00:00Z", "role": "author", "task": "propose-uspec-HAL_Y", "wall_ms": 10 ** 6},
+              {"at": "2026-12-19T09:00Z", "role": "inspector", "task": "inspect-HAL_X", "wall_ms": 50}]
+    base = X.baseline(notes, "2026-12-19T00:00Z")
+    assert base == {("author", "propose-uspec"): 102.5}  # earlier notes and kinds with fewer than 5 notes excluded
+    key = next(iter(base))
+    assert X.pause_reasons(base, {key: [117.0] * 10}, 5.0, False, False) == []
+    assert X.pause_reasons(base, {key: [118.0] * 10}, 5.0, False, False) == ["PRODUCTION_SLOWER:" + "|".join(key)]
+    assert X.pause_reasons(base, {key: [1.0] * 30 + [10 ** 6] * 10}, 5.1, True, True) == [
+        "PRODUCTION_SLOWER:" + "|".join(key), "MEMORY_PRESSURE", "MEMORY_HIGH_EVENTS", "GUARD_SERVICE_ACTIVE"]
+    assert X.pause_reasons(base, {}, 0.0, False, False) == []
+
+
+def test_interpreter_identity_refuses_a_venv_that_imports_forge_factory(tmp_path):
+    identity = X.interpreter_identity(sys.executable)
+    assert identity["path"] == os.path.realpath(sys.executable) and len(identity["sha256"]) == 64
+    fake = tmp_path / "py"
+    site = tmp_path / "site"
+    (site / "forge_factory").mkdir(parents=True)
+    (site / "forge_factory/__init__.py").write_text("")
+    fake.write_text(f"#!/bin/sh\nPYTHONPATH={site} exec {sys.executable} \"$@\"\n")
+    fake.chmod(0o700)
+    with pytest.raises(Refused) as exc:
+        X.interpreter_identity(str(fake))
+    assert exc.value.code == "VENV_FORGE_FACTORY_INSTALLED"
+
+
+def test_dry_run_cli_and_disabled_stages(tmp_path, capsys):
+    root = tmp_path / "dry"
+    assert X.main(["dry-run", "--root", str(root)]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["states"] == {"control": "QUIESCENT", "variant": "QUIESCENT"} and out["finished"] == [True, True]
+    with pytest.raises(SystemExit, match="DRY_RUN_ROOT_NOT_EMPTY"):
+        X.main(["dry-run", "--root", str(root)])
+    for stage in ("m0", "seal", "stage-a", "stage-b", "result"):
+        with pytest.raises(SystemExit, match=f"EXP001_STAGE_NOT_ENABLED:{stage}"):
+            X.main([stage, "--root", str(tmp_path / stage)])
