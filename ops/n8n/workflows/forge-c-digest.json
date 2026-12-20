@@ -1,0 +1,254 @@
+{
+  "name": "Forge-C | Daily supervision digest",
+  "active": false,
+  "nodes": [
+    {
+      "id": "c6f7efe9-a6cf-437a-b6a9-ab36f9cdf20c",
+      "name": "Run digest now",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "f08738d0-c6f5-4f89-b90f-63b09f458139",
+      "name": "Lisbon 08:00",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        200
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "days",
+              "daysInterval": 1,
+              "triggerAtHour": 8,
+              "triggerAtMinute": 0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "422e10b5-be8e-4faf-a4e4-21de505a5153",
+      "name": "Read summary",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        240,
+        100
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "http://forge-supervisor:8787/v1/summary",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "timeout": 10000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "onError": "continueErrorOutput",
+      "alwaysOutputData": true,
+      "notes": "Use the same Header Auth credential as the supervision workflow. Keep requests on a private network or configure HTTPS."
+    },
+    {
+      "id": "cd42fef1-6c60-4516-8f97-20a5bc327105",
+      "name": "Validate totals",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.3,
+      "position": [
+        500,
+        0
+      ],
+      "parameters": {
+        "mode": "expression",
+        "numberOutputs": 2,
+        "output": "={{ ['assessments_24h', 'healthy_24h', 'alerts_24h', 'attempts_24h', 'advisories_24h', 'unavailable_24h', 'budget_24h', 'attempts_7d', 'incidents_7d'].every(k => Number.isSafeInteger($json[k]) && $json[k] >= 0) ? 0 : 1 }}"
+      },
+      "notes": "0 valid summary. 1 missing or malformed totals."
+    },
+    {
+      "id": "36fbd964-4b69-47b3-ba1b-b0ff68c8e981",
+      "name": "Aggregate counts",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        780,
+        -80
+      ],
+      "parameters": {
+        "mode": "manual",
+        "assignments": {
+          "assignments": [
+            {
+              "id": "f5f240db-784d-4ecd-9786-8a3f163b4bc5",
+              "name": "message",
+              "value": "=Forge-C supervision in the past 24 hours\n\nAssessments: {{ $json.assessments_24h }}\nHealthy: {{ $json.healthy_24h }}\nDirect alerts: {{ $json.alerts_24h }}\nDiagnostic attempts: {{ $json.attempts_24h }}\nAdvisories: {{ $json.advisories_24h }}\nUnavailable: {{ $json.unavailable_24h }}\nAttempt limit: {{ $json.budget_24h }}\n\nPast seven days\nDiagnostic attempts: {{ $json.attempts_7d }}\nIncidents: {{ $json.incidents_7d }}\n\nIf there were no assessments, check the supervision schedule and gateway connection.",
+              "type": "string"
+            }
+          ]
+        },
+        "includeOtherFields": false,
+        "options": {}
+      }
+    },
+    {
+      "id": "fb09e033-4662-4d61-91c2-5e35e33ff06b",
+      "name": "Summary unavailable",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        780,
+        220
+      ],
+      "parameters": {
+        "mode": "manual",
+        "assignments": {
+          "assignments": [
+            {
+              "id": "acc4653d-54c3-44be-b159-280b935f9774",
+              "name": "message",
+              "value": "Forge-C summary unavailable or incomplete. Check gateway connectivity and Header Auth, then verify the supervision workflow is running.",
+              "type": "string"
+            }
+          ]
+        },
+        "includeOtherFields": false,
+        "options": {}
+      }
+    },
+    {
+      "id": "5a2f6ea2-6a88-4e56-9ecd-98c0bbe38d43",
+      "name": "Send digest",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        1030,
+        70
+      ],
+      "parameters": {
+        "resource": "email",
+        "operation": "send",
+        "fromEmail": "forge-c@example.invalid",
+        "toEmail": "operator@example.invalid",
+        "subject": "Forge-C daily supervision digest",
+        "emailFormat": "text",
+        "text": "={{ $json.message }}",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "notes": "Set your SMTP credential and replace both example.invalid addresses before testing.",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    }
+  ],
+  "connections": {
+    "Run digest now": {
+      "main": [
+        [
+          {
+            "node": "Read summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Lisbon 08:00": {
+      "main": [
+        [
+          {
+            "node": "Read summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read summary": {
+      "main": [
+        [
+          {
+            "node": "Validate totals",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Summary unavailable",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate totals": {
+      "main": [
+        [
+          {
+            "node": "Aggregate counts",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Summary unavailable",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Aggregate counts": {
+      "main": [
+        [
+          {
+            "node": "Send digest",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Summary unavailable": {
+      "main": [
+        [
+          {
+            "node": "Send digest",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Europe/Lisbon",
+    "executionTimeout": 90,
+    "saveDataSuccessExecution": "none",
+    "saveDataErrorExecution": "none",
+    "saveManualExecutions": false,
+    "saveExecutionProgress": false
+  }
+}

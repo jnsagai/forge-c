@@ -1,0 +1,10 @@
+{
+  "max_age_seconds": 180,
+  "cooldown_seconds": 1800,
+  "budget_24h": 6,
+  "routes": {
+    "triage": {"backend": "codex", "model": "gpt-6-luna"},
+    "investigate": {"backend": "codex", "model": "gpt-6.1-terra"},
+    "complex": {"backend": "codex", "model": "gpt-6.2-sol"}
+  }
+}

@@ -1,0 +1,372 @@
+{
+  "name": "Forge-C | Read-only supervision",
+  "active": false,
+  "nodes": [
+    {
+      "id": "ef72e11c-e26c-4dfb-832d-6b9f76f14ce7",
+      "name": "Check now",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "2666af2c-7ae7-4b43-adc5-b25830b8f7b1",
+      "name": "Every five minutes",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        200
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 5
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "97c4549e-d42c-4860-8303-227add657a38",
+      "name": "Read assessment",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        240,
+        100
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "http://forge-supervisor:8787/v1/assessment",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "timeout": 10000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "onError": "continueErrorOutput",
+      "alwaysOutputData": true,
+      "notes": "Use the same Header Auth credential on both HTTP nodes. Keep requests on a private network or configure HTTPS."
+    },
+    {
+      "id": "28095655-9d8b-46a3-95fe-66fd0a2792a2",
+      "name": "Route assessment",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.3,
+      "position": [
+        480,
+        0
+      ],
+      "parameters": {
+        "mode": "expression",
+        "numberOutputs": 4,
+        "output": "={{ typeof $json.notify !== 'boolean' ? 3 : $json.decision === 'healthy' ? 0 : !(typeof $json.incident_id === 'string' && /^[a-f0-9]{24}$/.test($json.incident_id) && typeof $json.reason === 'string' && /^[a-z][a-z0-9_]{0,63}$/.test($json.reason)) ? 3 : $json.decision === 'diagnose' ? 1 : $json.decision === 'alert' ? ($json.notify ? 2 : 0) : 3 }}"
+      },
+      "notes": "0 healthy or suppressed. 1 request diagnosis. 2 alert without a model. 3 invalid assessment."
+    },
+    {
+      "id": "30a7b54a-d046-49d7-9bd9-d50bbd6cce60",
+      "name": "No notification",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        1050,
+        -280
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "c96a086a-4b9e-4134-8899-8ba67797d72a",
+      "name": "Request diagnosis",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        740,
+        -100
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "http://forge-supervisor:8787/v1/diagnose",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "timeout": 120000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          }
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({incident_id: $json.incident_id}) }}"
+      },
+      "onError": "continueErrorOutput",
+      "alwaysOutputData": true,
+      "notes": "Use the same Header Auth credential on both HTTP nodes. Keep requests on a private network or configure HTTPS."
+    },
+    {
+      "id": "345733bb-ae93-475a-8157-ea8ccb032e87",
+      "name": "Check diagnosis",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.3,
+      "position": [
+        1000,
+        -60
+      ],
+      "parameters": {
+        "mode": "expression",
+        "numberOutputs": 3,
+        "output": "={{ typeof $json.notify !== 'boolean' || !(typeof $json.incident_id === 'string' && /^[a-f0-9]{24}$/.test($json.incident_id) && typeof $json.reason === 'string' && /^[a-z][a-z0-9_]{0,63}$/.test($json.reason)) || $json.incident_id !== $('Read assessment').first().json.incident_id || !['advisory','unavailable','budget_exhausted','duplicate','stale','disabled'].includes($json.status) ? 2 : $json.notify ? 1 : 0 }}"
+      },
+      "notes": "0 suppressed. 1 notify with incident metadata. 2 invalid diagnosis."
+    },
+    {
+      "id": "afa14603-25c7-45e6-af0e-dc03c3a620cd",
+      "name": "Incident summary",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1260,
+        100
+      ],
+      "parameters": {
+        "mode": "manual",
+        "assignments": {
+          "assignments": [
+            {
+              "id": "ddedd77b-6a2b-4a7a-b195-19144149b73c",
+              "name": "message",
+              "value": "=Forge-C incident {{ $json.incident_id }} ({{ $json.reason }}).\nDiagnosis: {{ ['advisory','unavailable','budget_exhausted','duplicate','stale','disabled'].includes($json.status) ? $json.status : 'not requested' }}\nNext check: {{ $json.status === 'advisory' && ['fabro_readiness', 'stage_events', 'queue_age', 'mcp_handshake', 'incident_database', 'storage_capacity', 'store_permissions', 'host_memory', 'gpu_memory', 'dashboard_health', 'maintenance_receipt', 'operator_review'].includes($json.next_check) ? $json.next_check : 'operator_review' }}\n\nVerify the current factory state and the supervisor record for this incident before approving maintenance. No recovery was requested.",
+              "type": "string"
+            }
+          ]
+        },
+        "includeOtherFields": false,
+        "options": {}
+      }
+    },
+    {
+      "id": "22623c68-5aa8-4b83-97e8-4f93cef80aa6",
+      "name": "Gateway failure",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1260,
+        400
+      ],
+      "parameters": {
+        "mode": "manual",
+        "assignments": {
+          "assignments": [
+            {
+              "id": "ff5a40a5-0566-4252-a2e3-c9a1f644d13e",
+              "name": "message",
+              "value": "Forge-C supervision failed. Check gateway connectivity, Header Auth and the assessment or diagnosis response. Confirm factory health locally. No recovery was requested.",
+              "type": "string"
+            }
+          ]
+        },
+        "includeOtherFields": false,
+        "options": {}
+      }
+    },
+    {
+      "id": "6c682367-f9a6-470a-ba72-a04e8e2d253e",
+      "name": "Notify operator",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        1510,
+        250
+      ],
+      "parameters": {
+        "resource": "email",
+        "operation": "send",
+        "fromEmail": "forge-c@example.invalid",
+        "toEmail": "operator@example.invalid",
+        "subject": "Forge-C supervision requires attention",
+        "emailFormat": "text",
+        "text": "={{ $json.message }}",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "notes": "Set your SMTP credential and replace both example.invalid addresses before testing.",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    }
+  ],
+  "connections": {
+    "Check now": {
+      "main": [
+        [
+          {
+            "node": "Read assessment",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Every five minutes": {
+      "main": [
+        [
+          {
+            "node": "Read assessment",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read assessment": {
+      "main": [
+        [
+          {
+            "node": "Route assessment",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Gateway failure",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route assessment": {
+      "main": [
+        [
+          {
+            "node": "No notification",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Request diagnosis",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Incident summary",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Gateway failure",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Request diagnosis": {
+      "main": [
+        [
+          {
+            "node": "Check diagnosis",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Gateway failure",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check diagnosis": {
+      "main": [
+        [
+          {
+            "node": "No notification",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Incident summary",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Gateway failure",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Incident summary": {
+      "main": [
+        [
+          {
+            "node": "Notify operator",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gateway failure": {
+      "main": [
+        [
+          {
+            "node": "Notify operator",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "UTC",
+    "executionTimeout": 200,
+    "saveDataSuccessExecution": "none",
+    "saveDataErrorExecution": "none",
+    "saveManualExecutions": false,
+    "saveExecutionProgress": false
+  }
+}

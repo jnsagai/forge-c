@@ -1,0 +1,6 @@
+{
+  "max_age_seconds": 180,
+  "cooldown_seconds": 1800,
+  "budget_24h": 0,
+  "routes": {}
+}
