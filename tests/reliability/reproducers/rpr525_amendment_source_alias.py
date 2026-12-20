@@ -53,6 +53,16 @@ for fault in ("wrong_locator","preinstalled","extra_issue","authority","already_
     if fault=="mixed_oracle":draft["items"][0]["oracle"]+=" Also verify the disabled branch."
     if fault=="negative_oracle_guard":draft["items"][0]["oracle"]=draft["items"][0]["oracle"].replace("== 1","== 0")
     if bind(op,code,draft,issues) is not None:raise RuntimeError("unsafe alias correction: "+fault)
+op,code,draft,issues,_=fixture("ADC")
+row=draft["items"][0]
+for field in ("response","oracle"):
+    row[field]=row[field].replace("HAL_ADC_MspDeInit","HAL_ADC_DMA_MspDeInit")
+guard_only=issues[1:]
+ok=ok and bool(bind(op,code,draft,guard_only))
+oracle=row["oracle"]
+for ambiguous in ("== 1 + 1","== 1 or OTHER","== 1 and not OTHER"):
+    row["oracle"]=oracle.replace("== 1",ambiguous)
+    if bind(op,code,draft,guard_only) is not None:raise RuntimeError("unsafe guard-only oracle")
 if not ok:
     print("SYMPTOM_PRESENT:SOURCE_ALIAS_AMENDMENT_ROUTING")
     raise SystemExit(1)

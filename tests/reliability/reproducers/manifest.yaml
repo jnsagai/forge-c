@@ -3872,11 +3872,11 @@ reproducers:
     candidates.
 - id: RPR-525
   script: rpr525_amendment_source_alias.py
-  sha256: ad8a732bd443933a721762c26fc6e57cecc84231dadab8b42ec4ffbf4ec58439
+  sha256: 0c604aa5ab5554502a3c38cc19379a6f9034c89be7720ab7e54f32536c6603cb
   symptom_signature: SOURCE_ALIAS_AMENDMENT_ROUTING
   observed_in: Native SWE.3 scoped recovery qualification, December 2026
   baseline_revision: 6d36e3c85e585db8cd66669a1b0a692699431ab2
-  fix_revision: 22a7d1592dd7c0fca4f143f6c181e8b3e2478ccf
+  fix_revision: 161b7a021abffe9b545a19c19068d80f99768c9c
   error_codes:
   - SWE3_VENDOR_IDENTIFIER
   operations:
