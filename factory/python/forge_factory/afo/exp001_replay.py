@@ -25,7 +25,7 @@ import subprocess
 import sys
 import time
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 from fractions import Fraction
 from pathlib import Path
 
@@ -833,6 +833,46 @@ def verify_variant(repo, baseline: str, candidate: str) -> dict:
     document = variant_document(repo, baseline, candidate, skills)
     verify_treatment(repo, document)
     wording_only(_git(repo, "show", f"{baseline}:{DESIGN_PATH}"), _git(repo, "show", f"{candidate}:{DESIGN_PATH}"))
+    return document
+
+
+def approved_variant_record(path: Path, expected_sha256: str, appendix: Path) -> dict:
+    """Load the pre-approved P0 record and its bound Appendix A bytes."""
+    raw = _read_production(path)
+    if hashlib.sha256(raw).hexdigest() != expected_sha256:
+        raise Refused("R4_VARIANT_RECORD_CHANGED")
+    record = json.loads(raw)
+    approval = record.get("approval", {}) if isinstance(record, dict) else {}
+    rows = record.get("constraint_table", []) if isinstance(record, dict) else []
+    if (not isinstance(record, dict) or record.get("schema") != "forge-c/exp001-variant-record/1"
+            or approval.get("status") != "APPROVED" or not approval.get("by") or not approval.get("date")
+            or appendix.name != approval.get("appendix_file")
+            or hashlib.sha256(_read_production(appendix)).hexdigest() != approval.get("appendix_sha256")
+            or not isinstance(rows, list) or len(rows) != 10
+            or any(not isinstance(row, dict) or not row.get("current") or not row.get("variant") for row in rows)
+            or [row.get("row") for row in rows] != list(range(1, 11))
+            or not isinstance(record.get("rp"), list)):
+        raise Refused("R4_VARIANT_APPROVAL_INVALID")
+    return record
+
+
+def verify_variant_binding(record: dict, order: str, repo: Path, baseline: str, candidate: str) -> dict:
+    """Verify the actual Git pair against the pre-approved P0 treatment before opening its harness."""
+    suffix = re.search(r"-(\d+)$", order)
+    label = "r" + suffix[1] if suffix else None
+    matches = [row for row in record.get("rp", []) if isinstance(row, dict) and row.get("order") == label]
+    if len(matches) != 1:
+        raise Refused("R4_VARIANT_BINDING_INVALID", order)
+    bound = matches[0]
+    if (bound.get("rp") != baseline or bound.get("rv") != candidate
+            or bound.get("rp_assignment_equals_reference") is not True):
+        raise Refused("R4_VARIANT_BINDING_INVALID", order)
+    document = verify_variant(repo, baseline, candidate)
+    if (document["cases"][0]["arms"] != bound.get("arms")
+            or document["roles"] != bound.get("skills") or document["treatment"] != bound.get("treatment")
+            or document["treatment"]["candidate_assignment_sha256"] != record.get("candidate_assignment_sha256")
+            or document["treatment"]["baseline_assignment_sha256"] != record.get("baseline_assignment_sha256")):
+        raise Refused("R4_VARIANT_BINDING_INVALID", order)
     return document
 
 
@@ -2467,7 +2507,7 @@ def m0_item(row: dict, capture: dict, note: dict, *, harness, job: dict, rv=None
 
 def run_m0(root: Path, order: str, *, lane: Path, state: Path, rp_py: str, variant_repo: Path | None = None,
            variant_revision: str | None = None, fit=None, t0: str, limit: int | None = None,
-           harness=None) -> dict:
+           harness=None, variant_record: dict | None = None, require_preseal: bool = False) -> dict:
     """M0 for one order (section 1 rules 1-10, EXP-D28): resolve Rp, clone it (and Rv) into ROOT/rp, build the
     workspace stub, read the population (rules 1-5), run the pre-seal R1 check on the earliest eligible capture, then
     rules 6-10 per capture. Writes `ROOT/m0/<order>/<capture_sha256>.json` per eligible-by-content capture and
@@ -2479,6 +2519,10 @@ def run_m0(root: Path, order: str, *, lane: Path, state: Path, rp_py: str, varia
         chain = resolve_revision(order, lane=lane, state=state)
     except Refused as exc:
         chain = {"code": exc.code, "detail": exc.detail}
+    if not chain.get("code"):
+        if variant_record is None or variant_repo is None or variant_revision is None:
+            raise Refused("R4_VARIANT_MISSING", order)
+        verify_variant_binding(variant_record, order, variant_repo, chain["revision"], variant_revision)
     order_dir = Path(state) / "workorders" / order / "detailed-design"
     captures = read_captures(Path(state) / "model-exchanges/structured" / order / "SWE.3")
     notes: dict = {}
@@ -2488,6 +2532,10 @@ def run_m0(root: Path, order: str, *, lane: Path, state: Path, rp_py: str, varia
     record = {"order": order, "t0": t0, "chain": {k: chain.get(k) for k in ("revision", "case", "source", "kind", "code", "detail")},
               "codes": {}, "items": []}
     if chain.get("code"):  # EXP-D28: any break in the chain gives BUNDLE_UNREBUILDABLE; never guess
+        if require_preseal:
+            earliest = next((row for row in rows if row["code"] == "ELIGIBLE"), None)
+            record["preseal"] = {"code": "R1_PRESEAL_FAILED",
+                                 "capture_sha256": earliest["capture_sha256"] if earliest else None}
         for row in rows:
             row["code"] = row["code"] if row["code"] != "ELIGIBLE" else "BUNDLE_UNREBUILDABLE"
         for row in rows:
@@ -2541,13 +2589,19 @@ def run_m0(root: Path, order: str, *, lane: Path, state: Path, rp_py: str, varia
                "workspace": str(root / "rp-ws" / order), "run": str(root / "rp-runs/m0" / row["capture_sha256"][:16])}
         item = m0_item(row, capture, note, harness=run, job=job, rv="rv" if "rv" in clones else None,
                        targets=targets.get(row["op"], ()), fit=fit)
-        if first and (not item.get("r1_verified") or not item.get("r6_verified")):
-            # section 2 R1 step 7: even a harness refusal leaves R1 unproved.
-            record["preseal"] = {"code": "R1_PRESEAL_FAILED", "capture_sha256": row["capture_sha256"]}
+        if first and require_preseal:
+            # EXP-D19 applies to the designated r24 control; another order's failed item is local.
+            if not item.get("r1_verified") or not item.get("r6_verified"):
+                record["preseal"] = {"code": "R1_PRESEAL_FAILED", "capture_sha256": row["capture_sha256"]}
+            else:
+                record["preseal_proof"] = {"capture_sha256": row["capture_sha256"],
+                                            "r1_verified": True, "r6_verified": True}
         first = False
         row["code"] = item["code"]
         immutable_json(root / "m0" / order / f"{row['capture_sha256']}.json", item)
         record["items"].append({"capture_sha256": row["capture_sha256"], "code": item["code"]})
+    if require_preseal and first:
+        record["preseal"] = {"code": "R1_PRESEAL_FAILED", "capture_sha256": None}
     for row in rows:
         record["codes"][row["code"]] = record["codes"].get(row["code"], 0) + 1
     record["population"] = [{key: row[key] for key in ("capture_sha256", "file", "code")} for row in rows]
@@ -2593,13 +2647,20 @@ def m0_stage(root: Path, lifetime: int | None) -> None:
 
 async def _m0_async(root: Path, k: int, config: dict) -> None:
     t0 = config.get("t0")
-    if required_cutoff(t0) > required_cutoff(_utc()):
+    if required_cutoff(t0) > datetime.now(timezone.utc):
         raise Refused("T0_IN_FUTURE")
     for order in config["orders"]:
         variant = config.get("variants", {}).get(order)
         if (not isinstance(variant, list) or len(variant) != 2 or not isinstance(variant[0], str)
                 or not variant[0] or not isinstance(variant[1], str) or not re.fullmatch(r"[a-f0-9]{40}", variant[1])):
             raise Refused("R4_VARIANT_MISSING", order)
+    preseal_order = config.get("preseal_order")
+    if preseal_order not in config["orders"] or not preseal_order.endswith("-24"):
+        raise Refused("R1_PRESEAL_ORDER_INVALID")
+    if not all(config.get(key) for key in ("variant_record", "variant_record_sha256", "variant_appendix")):
+        raise Refused("R4_VARIANT_APPROVAL_INVALID")
+    variant_record = approved_variant_record(Path(config["variant_record"]), config["variant_record_sha256"],
+                                             Path(config["variant_appendix"]))
     workers = replay_workers(root)
     clients = replay_clients(workers)
     order_dir = Path(config["state"]) / "workorders" / config["orders"][-1] / "detailed-design"
@@ -2621,7 +2682,8 @@ async def _m0_async(root: Path, k: int, config: dict) -> None:
             variant = config.get("variants", {}).get(order) or [None, None]
             await asyncio.to_thread(run_m0, root, order, lane=Path(config["lane"]), state=Path(config["state"]),
                                     rp_py=config["rp_py"], variant_repo=Path(variant[0]) if variant[0] else None,
-                                    variant_revision=variant[1], fit=fit, t0=t0)
+                                    variant_revision=variant[1], fit=fit, t0=t0, variant_record=variant_record,
+                                    require_preseal=order == preseal_order)
 
 
 STAGE_RUNNERS = {"m0": m0_stage}

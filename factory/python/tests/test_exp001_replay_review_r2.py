@@ -507,3 +507,79 @@ def test_m0_stage_missing_t0_or_variant_refuses_before_loading(tmp_path, monkeyp
         asyncio.run(X._m0_async(tmp_path, 1, {"orders": ["fixture"]}))
     with pytest.raises(Refused, match="R4_VARIANT_MISSING"):
         asyncio.run(X._m0_async(tmp_path, 1, {"orders": ["fixture"], "t0": "2026-01-01T00:00:00Z"}))
+
+@pytest.mark.parametrize("failure", ["R1", "R6", None])
+@pytest.mark.parametrize("designated", [True, False])
+def test_m0_preseal_refusal_stops_only_designated_control(tmp_path, monkeypatch, failure, designated):
+    state, root = tmp_path / "state", tmp_path / "root"
+    order = "WO-FIXTURE-24" if designated else "WO-FIXTURE-23"
+    folder = state / "model-exchanges/structured" / order / "SWE.3"
+    detail = state / "workorders" / order / "detailed-design"
+    folder.mkdir(parents=True)
+    ops = ("HAL_FAKE_First", "HAL_FAKE_Second")
+    captures = {}
+    for i, op in enumerate(ops, 1):
+        cap = X.synthetic_capture(op)
+        cap["at"] = f"2026-01-01T00:00:0{i}Z"
+        cap["input_hash"] = str(i) * 64
+        immutable_json(folder / f"c{i}.json", cap)
+        captures[op] = json.loads((folder / f"c{i}.json").read_bytes())
+        immutable_json(detail / "tasks" / cap["task"] / "x.visit-1.json",
+                       {"at": cap["at"], "packet": cap["input_hash"], "result": "VALID", "issues": []})
+    immutable_json(detail / "order.json", {"units": [{"id": "SWU-1", "operations": [{"operation": op} for op in ops]}]})
+    immutable_json(detail / "stages/unit-SWU-1-contracts.json", {"evidence": {op: {} for op in ops}})
+    rep, variant = "a" * 40, "b" * 40
+    for rev in (rep, variant):
+        (root / "rp" / rev[:12]).mkdir(parents=True)
+    monkeypatch.setattr(X, "resolve_revision", lambda *args, **kwargs: {"repo": str(tmp_path), "revision": rep})
+    monkeypatch.setattr(X, "verify_variant_binding", lambda *args: {})
+    monkeypatch.setattr(X, "workspace_stub", lambda *args: None)
+    calls = []
+
+    def harness(python, clone, revision, job, **kwargs):
+        op = job["op"]
+        calls.append((op, "reply_text" in job))
+        if op == ops[0] and ((failure == "R1" and "reply_text" not in job)
+                             or (failure == "R6" and "reply_text" in job)):
+            raise Refused("BUNDLE_UNREBUILDABLE", "HARNESS_REFUSED")
+        cap = captures[op]
+        return {"input_hash": cap["input_hash"], "body": json.dumps(cap["request"]),
+                "g": "VALID", "issues": [], "instructions": "deliberately different fixture text"}
+
+    out = X.run_m0(root, order, lane=tmp_path / "lane", state=state, rp_py=sys.executable,
+                   variant_repo=tmp_path, variant_revision=variant, variant_record={},
+                   t0="2026-01-01T00:00:10Z", harness=harness, require_preseal=designated)
+    if designated and failure:
+        assert out["preseal"]["code"] == "R1_PRESEAL_FAILED"
+        assert out["codes"] == {"BUNDLE_UNREBUILDABLE": 1, "M0_NOT_RUN": 1}
+        assert all(op == ops[0] for op, _ in calls)
+        item = json.loads((root / "m0" / order / (out["items"][0]["capture_sha256"] + ".json")).read_bytes())
+        assert item["reason"] == "HARNESS_REFUSED"
+        assert bool(item.get("r1_verified")) == (failure == "R6")
+        assert not item.get("r6_verified")
+    else:
+        assert "preseal" not in out
+        assert {op for op, _ in calls} == set(ops)
+        assert bool(out.get("preseal_proof")) == designated
+        if designated:
+            assert out["preseal_proof"]["r1_verified"] and out["preseal_proof"]["r6_verified"]
+
+
+def test_m0_checks_variant_before_reading_population(tmp_path, monkeypatch):
+    text = RB.DESIGN.replace('Specify {op} for the unit-test author.', 'Specify {op} concisely for the unit-test author.')
+    repo, baseline, candidate = RB.variant_repo(tmp_path, text)
+    verified = X.verify_variant(repo, baseline, candidate)
+    record = {"rp": [{"order": "r24", "rp": baseline, "rv": candidate, "rp_assignment_equals_reference": True,
+                      "arms": verified["cases"][0]["arms"], "skills": verified["roles"], "treatment": verified["treatment"]}],
+              "candidate_assignment_sha256": verified["treatment"]["candidate_assignment_sha256"],
+              "baseline_assignment_sha256": verified["treatment"]["baseline_assignment_sha256"]}
+    assert X.verify_variant_binding(record, "WO-FIXTURE-24", repo, baseline, candidate) == verified
+    bad = RB.commit_tree(repo, {"unrelated.txt": "extra change"}, "forbidden unrelated change")
+    # Even if the P0 record is edited to name the bad commit, the actual Git delta must fail form verification.
+    record["rp"][0]["rv"] = bad
+    monkeypatch.setattr(X, "resolve_revision", lambda *args, **kwargs: {"repo": str(repo), "revision": baseline})
+    monkeypatch.setattr(X, "read_captures", lambda *args: pytest.fail("population read before R4 refusal"))
+    with pytest.raises(Refused):
+        X.run_m0(tmp_path / "root", "WO-FIXTURE-24", lane=tmp_path / "lane", state=tmp_path / "state",
+                 rp_py=sys.executable, variant_repo=repo, variant_revision=bad, variant_record=record,
+                 t0="2026-01-01T00:00:10Z")
