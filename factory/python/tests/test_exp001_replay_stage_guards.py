@@ -113,7 +113,7 @@ class Services:
         self.states = states
 
     def __call__(self, argv, **kw):
-        return type("R", (), {"stdout": "\n".join(self.states) + "\n"})()
+        return type("R", (), {"stdout": "\n".join(self.states) + "\n", "returncode": 3})()
 
 
 def guard_fixture(tmp_path, *, cpus="4-23", fds=None, services=("inactive", "inactive"), full60="0.00",
@@ -134,11 +134,13 @@ def guard_fixture(tmp_path, *, cpus="4-23", fds=None, services=("inactive", "ina
 
 
 def test_b4_start_guards_refuse(tmp_path):
-    guard_fixture(tmp_path / "ok").start()
+    guard = guard_fixture(tmp_path / "ok")
+    guard.pre_start()
+    guard.start()
     for kw, reason in (({"services": ("active", "inactive")}, "GUARD_SERVICE_ACTIVE"),
                        ({"mem_kib": 90 * 1024 * 1024}, "MEMORY_AVAILABLE_LOW")):
         with pytest.raises(Refused) as exc:
-            guard_fixture(tmp_path / reason, **kw).start()
+            guard_fixture(tmp_path / reason, **kw).pre_start()
         assert (exc.value.code, exc.value.detail) == ("START_GUARD_REFUSED", reason)
 
 
@@ -280,3 +282,44 @@ def test_b5_harness_environment_and_tracked_modules_after_scoring(rp):  # noqa: 
     finally:
         X.subprocess.run = saved
     assert captured[-1]["CUDA_VISIBLE_DEVICES"] == "-1"
+
+def test_m0_start_guard_precedes_worker_load(tmp_path, monkeypatch):
+    import asyncio
+    from contextlib import asynccontextmanager
+
+    events = []
+
+    class Workers:
+        processes = {}
+        instance = {}
+
+        @asynccontextmanager
+        async def running(self):
+            events.append("load")
+            yield
+
+    class Guard:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def pre_start(self):
+            events.append("preflight")
+            raise Refused("START_GUARD_REFUSED", "MEMORY_AVAILABLE_LOW")
+
+    monkeypatch.setattr(X, "replay_workers", lambda root: Workers())
+    monkeypatch.setattr(X, "replay_clients", lambda workers: None)
+    monkeypatch.setattr(X, "production_monitor", lambda *args: None)
+    monkeypatch.setattr(X, "unit_cgroup", lambda: tmp_path)
+    monkeypatch.setattr(X, "PreSendGuard", Guard)
+    with pytest.raises(Refused, match="START_GUARD_REFUSED"):
+        asyncio.run(X._m0_async(tmp_path, 1, {"state": str(tmp_path), "orders": ["fixture"]}))
+    assert events == ["preflight"]
+
+
+def test_post_load_guard_does_not_require_memory_for_a_second_load(tmp_path):
+    guard = guard_fixture(tmp_path, mem_kib=100 * 1024 * 1024)
+    guard.pre_start()
+    (guard.proc / "meminfo").write_text("MemAvailable: 36000000 kB\n")
+    (guard.cgroup / "memory.events").write_text("low 0\nhigh 1\nmax 0\noom 0\noom_kill 0\n")
+    guard.start()
+    assert guard.check() == ["MEMORY_HIGH_EVENTS"]

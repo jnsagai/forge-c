@@ -65,12 +65,16 @@ def test_nvidia_fd_guard(tmp_path):
 
 
 @pytest.mark.parametrize("stdout,inactive", [("inactive\ninactive\n", True), ("failed\ninactive\n", True),
-                                             ("active\ninactive\n", False), ("inactive\n", False), ("", False)])
+                                             ("active\ninactive\n", False), ("inactive\nactivating\n", False),
+                                             ("unknown\ninactive\n", False), ("inactive\n", False), ("", False)])
 def test_guard_services(stdout, inactive):
     seen = []
 
     def run(argv, **kw):
         seen.append(argv)
+        runtime = f"/run/user/{os.getuid()}"
+        assert kw["env"] == {"PATH": "/usr/bin:/bin", "LC_ALL": "C.UTF-8",
+                             "XDG_RUNTIME_DIR": runtime, "DBUS_SESSION_BUS_ADDRESS": f"unix:path={runtime}/bus"}
         return subprocess.CompletedProcess(argv, 3, stdout, "")
 
     assert X.guard_services_inactive(run) is inactive

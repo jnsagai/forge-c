@@ -1413,8 +1413,18 @@ GUARD_SERVICES = ("forge-cpu-qualification.service", "forge-swe3-cpu-preflight.s
 
 
 def guard_services_inactive(run=subprocess.run) -> bool:
-    out = run(["systemctl", "--user", "is-active", *GUARD_SERVICES], capture_output=True, text=True, timeout=20)
-    return all(line.strip() != "active" for line in out.stdout.splitlines()) and len(out.stdout.splitlines()) == 2
+    """Check the existing user manager, using its fixed per-UID bus rather than an inherited bus address."""
+    runtime = Path("/run/user") / str(os.getuid())
+    env = {"PATH": "/usr/bin:/bin", "LC_ALL": "C.UTF-8",
+           "XDG_RUNTIME_DIR": str(runtime), "DBUS_SESSION_BUS_ADDRESS": f"unix:path={runtime / 'bus'}"}
+    try:
+        out = run(["systemctl", "--user", "is-active", *GUARD_SERVICES], env=env,
+                  capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    states = out.stdout.splitlines()
+    return out.returncode == 3 and len(states) == len(GUARD_SERVICES) and all(
+        state.strip() in {"inactive", "failed"} for state in states)
 
 
 def task_kind(task: str) -> str:
@@ -1511,8 +1521,8 @@ class PreSendGuard:
                 raise StageStop(exc.code) from None
             raise RetireLifetime(exc.code) from None
 
-    def start(self) -> None:
-        """Start guards: both guard services inactive, MemAvailable above the floor, confinement; refuses."""
+    def pre_start(self) -> None:
+        """Before loading either worker: services inactive, available memory above the startup floor, confinement."""
         if not guard_services_inactive(self.run):
             raise Refused("START_GUARD_REFUSED", "GUARD_SERVICE_ACTIVE")
         meminfo = (self.proc / "meminfo").read_text()
@@ -1521,6 +1531,14 @@ class PreSendGuard:
             raise Refused("START_GUARD_REFUSED", "MEMORY_AVAILABLE_LOW")
         self.confinement()
         self.events = self.memory_events()
+
+    def start(self) -> None:
+        """Once workers are loaded, recheck services and the actual process trees before any measurements."""
+        if not guard_services_inactive(self.run):
+            raise Refused("START_GUARD_REFUSED", "GUARD_SERVICE_ACTIVE")
+        self.confinement()
+        if self.events is None:
+            self.events = self.memory_events()
 
     def check(self) -> list[str]:
         """Before a send: confinement (raises), then the pause reasons ([] means send)."""
@@ -2518,6 +2536,7 @@ async def _m0_async(root: Path, k: int, config: dict) -> None:
                          cgroup=unit_cgroup(), monitor=production_monitor(order_dir, _utc()))
     pacer = Pacer(guard)
     loop = asyncio.get_running_loop()
+    guard.pre_start()
     async with workers.running():
         await start_lifetime(root, k, workers, workers.instance, guard)
 
