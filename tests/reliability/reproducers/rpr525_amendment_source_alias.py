@@ -20,7 +20,7 @@ def fixture(family, mode="DMA"):
   {callback}(h);
 #endif
 """}
-    row={"form":"complex","condition":f"where initialised, if {guard_alias} is defined and {member} is NULL",
+    row={"form":"complex","condition":f"where initialised, if {guard_alias} == 1 and {member} is NULL",
          "response":f"assign the weak default {hook_alias} to {member} before invoking it",
          "oracle":f"In a build with {guard_alias} == 1 assert that {member} becomes {hook_alias} and that {hook_alias}(h) runs.",
          "authority":"Approved architecture scenario and delivered source.", "requirements":["USWR-1"]}
@@ -35,7 +35,7 @@ for module,mode in (("SPI","DMA"),("ADC","IT"),("USART","TX")):
     op,code,draft,issues,expected=fixture(module,mode)
     before=copy.deepcopy(draft)
     ok=ok and bind(op,code,draft,issues)==expected and draft==before
-for fault in ("wrong_locator","preinstalled","extra_issue","authority","already_exists","wrong_oracle","wrong_branch"):
+for fault in ("wrong_locator","preinstalled","extra_issue","authority","already_exists","wrong_oracle","wrong_branch","bare_defined","disabled_guard","compound_source_guard","duplicated_guard","negated_member","negated_response","mixed_oracle","negative_oracle_guard"):
     op,code,draft,issues,_=fixture("I2C")
     if fault=="wrong_locator":code["locator"]="different:L10-L20"
     if fault=="preinstalled":draft["items"][0]["condition"]=draft["items"][0]["condition"].replace("is NULL","is not NULL")
@@ -44,6 +44,14 @@ for fault in ("wrong_locator","preinstalled","extra_issue","authority","already_
     if fault=="already_exists":code["support"]=[{"text":"void HAL_I2C_MspDeInit(void);"}]
     if fault=="wrong_oracle":draft["items"][0]["oracle"]="HAL_I2C_MspDeInit was mentioned without a member assignment oracle."
     if fault=="wrong_branch":code["text"]=code["text"].replace("== 1","== 0",1)
+    if fault=="bare_defined":draft["items"][0]["condition"]=draft["items"][0]["condition"].replace("== 1","is defined")
+    if fault=="disabled_guard":draft["items"][0]["condition"]=draft["items"][0]["condition"].replace("== 1","== 0")
+    if fault=="compound_source_guard":code["text"]=code["text"].replace("== 1)","== 1) || OTHER",1)
+    if fault=="duplicated_guard":code["text"]+=code["text"]
+    if fault=="negated_member":draft["items"][0]["condition"]=draft["items"][0]["condition"].replace("and h->DMA_MspDeInitCallback is NULL","and not (h->DMA_MspDeInitCallback is NULL)")
+    if fault=="negated_response":draft["items"][0]["response"]="do not "+draft["items"][0]["response"]
+    if fault=="mixed_oracle":draft["items"][0]["oracle"]+=" Also verify the disabled branch."
+    if fault=="negative_oracle_guard":draft["items"][0]["oracle"]=draft["items"][0]["oracle"].replace("== 1","== 0")
     if bind(op,code,draft,issues) is not None:raise RuntimeError("unsafe alias correction: "+fault)
 if not ok:
     print("SYMPTOM_PRESENT:SOURCE_ALIAS_AMENDMENT_ROUTING")
