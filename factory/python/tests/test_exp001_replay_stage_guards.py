@@ -8,6 +8,7 @@ import json
 import pytest
 from forge_factory.afo import exp001_replay as X
 from forge_factory.afo.durable import Refused, immutable_json
+from test_exp001_replay_rebuild import rp  # noqa: F401 - the Rp harness fixture
 
 # --- B1 -------------------------------------------------------------------------------------------------------
 
@@ -199,3 +200,48 @@ def test_b4_send_runs_the_guard_first(tmp_path):
     assert authority == [] and not (tmp_path / "v/root/ledger").exists()
     good = guard_fixture(tmp_path / "g")
     assert send(good, tmp_path / "g/root")["state"] == "QUIESCENT" and authority == [1]
+
+
+# --- B5 -------------------------------------------------------------------------------------------------------
+
+
+def test_b5_harness_refuses_network_processes_and_foreign_databases(rp, tmp_path):  # noqa: F811
+    import test_exp001_replay_rebuild as RB
+
+    for n, (actions, extra, code) in enumerate((
+            (["connect"], {}, "EXP001_HARNESS_NETWORK_REFUSED:socket.connect"),
+            (["process"], {}, "EXP001_HARNESS_PROCESS_REFUSED:true"),
+            (["sqlite"], {"database": str(rp.data / "production.db")}, "EXP001_HARNESS_DATABASE_REFUSED")), start=1):
+        design = RB._design(rp.data, actions=actions, **extra)
+        with pytest.raises(Refused) as exc:
+            rp.harness(n, {"design_receipt": str(design)})
+        assert code in exc.value.detail, exc.value.detail
+    assert not (rp.data / "production.db").exists()
+    # a database inside the writable root is allowed; the rebuild then goes on to R1
+    design = RB._design(rp.data, actions=["sqlite"], database=str(tmp_path / "replay/x.db"))
+    assert X.r1_holds(rp.harness(9, {"design_receipt": str(design)}), RB.expected_request())
+
+
+def test_b5_harness_environment_and_tracked_modules_after_scoring(rp):  # noqa: F811
+    import test_exp001_replay_rebuild as RB
+
+    (rp.clone / "factory/python/forge_factory/lrtx/extra.py").write_text("")
+    (rp.clone / ".git/info/exclude").write_text("extra.py\n")
+    reply = json.dumps({"items": [{"statement": "a"}], "import": "forge_factory.lrtx.extra"})
+    with pytest.raises(Refused) as exc:  # imported only by the scoring `verify`
+        rp.harness(1, {"reply_text": reply, "finish_reason": "stop"})
+    assert "RP_MODULE_UNTRACKED:forge_factory.lrtx.extra" in exc.value.detail
+    (rp.clone / "factory/python/forge_factory/lrtx/extra.py").unlink()
+    captured = []
+    original = X.subprocess.run
+
+    def run(argv, **kw):
+        captured.append(kw.get("env"))
+        return original(argv, **kw)
+
+    X.subprocess.run, saved = run, X.subprocess.run
+    try:
+        assert X.r1_holds(rp.harness(2), RB.expected_request())
+    finally:
+        X.subprocess.run = saved
+    assert captured[-1]["CUDA_VISIBLE_DEVICES"] == "-1"

@@ -285,7 +285,8 @@ class TaskRunner:
         p["input_hash"] = hashlib.sha256(json.dumps(p, sort_keys=True).encode()).hexdigest()
         return structured.call(p, url="http://127.0.0.1:9", stream=False, temperature=0.2)
 ''',
-    "factory/python/forge_factory/lrtx/swe3_design.py": '''from pathlib import Path
+    "factory/python/forge_factory/lrtx/swe3_design.py": '''import importlib
+from pathlib import Path
 
 EARS_FORMAT = " Use EARS."
 
@@ -303,8 +304,22 @@ def spec_item(op, row, code=None):
 def spec_operation(runner, bundle, unit, op, design, repair=None):
     if design.get("write_to"):
         Path(design["write_to"]).write_text("forbidden")
+    for action in design.get("actions", ()):
+        if action == "connect":
+            import socket
+            socket.create_connection(("127.0.0.1", 9), timeout=1)
+        elif action == "process":
+            import subprocess
+            subprocess.run(["true"])
+        elif action == "sqlite":
+            import sqlite3
+            sqlite3.connect(design["database"])
+    if design.get("import"):
+        importlib.import_module(design["import"])
 
     def covers_parents(doc):
+        if doc.get("import"):
+            importlib.import_module(doc["import"])
         return [] if doc["items"] else ["SWE3_USPEC_PROPOSAL_EMPTY:replace the template"]
 
     proposal_instructions = f"Specify {op}." + EARS_FORMAT
@@ -423,11 +438,15 @@ def test_harness_refuses_writes_dirty_clones_and_another_revision(rp, tmp_path):
     (rp.clone / "untracked.py").unlink()
     # an untracked module hidden from `git status` is still refused: loaded modules must be tracked
     (rp.clone / "factory/python/forge_factory/lrtx/extra.py").write_text("")
-    (rp.clone / "factory/python/sitecustomize.py").write_text("import forge_factory.lrtx.extra\n")
     (rp.clone / ".git/info/exclude").write_text("extra.py\nsitecustomize.py\n")
     with pytest.raises(Refused) as exc:
-        rp.harness(4)
+        rp.harness(4, {"design_receipt": str(_design(rp.data, **{"import": "forge_factory.lrtx.extra"}))})
     assert "RP_MODULE_UNTRACKED:forge_factory.lrtx.extra" in exc.value.detail
+    # a sitecustomize on the clone path would run before the audit hook (B5): refused before the harness starts
+    (rp.clone / "factory/python/sitecustomize.py").write_text("import forge_factory.lrtx.extra\n")
+    with pytest.raises(Refused) as exc:
+        rp.harness(6)
+    assert (exc.value.code, exc.value.detail) == ("RP_SITE_HOOK_IN_CLONE", "sitecustomize.py")
     # a file hidden with assume-unchanged is refused like a dirty clone (the `_checkout` "H " rule)
     for name in ("extra.py", "sitecustomize.py"):
         next(rp.clone.rglob(name)).unlink()

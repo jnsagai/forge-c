@@ -1537,7 +1537,30 @@ protected = [str(Path(p).resolve()) for p in job["protected"]]
 writable = [str(Path(p).resolve()) for p in job["writable"]]
 
 
+GIT_CHECKS = (["git", "rev-parse", "HEAD"], ["git", "status", "--porcelain", "--untracked-files=normal"],
+              ["git", "ls-files", "-v", "-z"])
+
+
+def _inside(target):
+    return any(target == w or target.startswith(w + os.sep) for w in writable)
+
+
 def _guard(event, args):
+    # B5: no network, no process other than the harness's own git checks, no database outside `writable`
+    if event in ("socket.connect", "socket.bind", "socket.sendto", "socket.sendmsg"):
+        raise PermissionError("EXP001_HARNESS_NETWORK_REFUSED:" + event)
+    if event == "subprocess.Popen":
+        argv = [os.fsdecode(a) for a in (args[1] or [])] if len(args) > 1 else []
+        if argv not in GIT_CHECKS:
+            raise PermissionError("EXP001_HARNESS_PROCESS_REFUSED:" + " ".join(argv)[:80])
+        return
+    if event in ("os.system", "os.exec", "os.posix_spawn", "os.spawn", "os.fork", "os.forkpty", "pty.spawn"):
+        raise PermissionError("EXP001_HARNESS_PROCESS_REFUSED:" + event)
+    if event == "sqlite3.connect":
+        database = os.fsdecode(args[0]) if args and isinstance(args[0], (str, bytes, os.PathLike)) else ""
+        if database != ":memory:" and not _inside(os.path.realpath(database)):
+            raise PermissionError("EXP001_HARNESS_DATABASE_REFUSED")
+        return
     if event == "open" and args and isinstance(args[0], (str, bytes, os.PathLike)):
         mode = args[1] if len(args) > 1 else "r"
         flags = args[2] if len(args) > 2 else 0
@@ -1548,13 +1571,19 @@ def _guard(event, args):
             if not any(target == w or target.startswith(w + os.sep) for w in writable):
                 raise PermissionError("EXP001_HARNESS_WRITE_REFUSED:" + target)
     elif event in ("os.remove", "os.rename", "os.mkdir", "os.rmdir", "os.chmod", "os.symlink", "os.link",
-                   "os.truncate", "shutil.rmtree", "os.utime"):
+                   "os.truncate", "shutil.rmtree", "os.utime", "os.chown", "os.setxattr", "os.removexattr",
+                   "os.chflags", "os.lchflags", "os.mkfifo", "os.mknod"):
         target = os.path.realpath(os.fsdecode(args[0])) if args and isinstance(args[0], (str, bytes, os.PathLike)) else ""
         if not any(target == w or target.startswith(w + os.sep) for w in writable):
             raise PermissionError("EXP001_HARNESS_MUTATION_REFUSED:" + event)
 
 
 sys.addaudithook(_guard)
+# B5: a sitecustomize/usercustomize from the clone runs before this hook exists
+for name in ("sitecustomize", "usercustomize"):
+    module = sys.modules.get(name)
+    origin = getattr(module, "__file__", None) if module else None
+    assert not origin or not Path(origin).resolve().is_relative_to(clone), "RP_SITE_HOOK_IN_CLONE:" + name
 # The _checkout replica (EXP-D20): no bytecode, an empty cache outside the clone, minimal GIT_*, PYTHONPATH = clone.
 assert sys.dont_write_bytecode and sys.pycache_prefix and not Path(sys.pycache_prefix).is_relative_to(clone)
 assert {k for k in os.environ if k.startswith("GIT_")} == {"GIT_OPTIONAL_LOCKS"} and os.environ["GIT_OPTIONAL_LOCKS"] == "0"
@@ -1642,6 +1671,7 @@ def rebuild_author(job):
                     rendered.append(None)
         out["render_rate"] = (len(rendered) / len(rows)) if rows else 0.0
         out["rendered"] = [row for row in rendered if row is not None]
+        _tracked_only()  # B5: scoring (verify, spec_item) may import modules too
     return out
 
 
@@ -1654,12 +1684,17 @@ def run_harness(rp_py: str, clone: Path, revision: str, job: dict, *, pycache: P
     """Run one harness job in a minimal environment (EXP-D20); cwd is an empty directory, never a source tree."""
     if pycache.exists() and any(pycache.iterdir()):
         raise Refused("RP_PYCACHE_NOT_EMPTY")
+    # B5: `-s` drops the user site, but PYTHONPATH (the clone) is searched for sitecustomize/usercustomize, which
+    # would run before the audit hook is installed.
+    for name in ("sitecustomize", "usercustomize"):
+        for found in (clone / "factory/python").glob(name + "*"):
+            raise Refused("RP_SITE_HOOK_IN_CLONE", found.name)
     pycache.mkdir(parents=True, exist_ok=True)
     cwd = pycache.parent / (pycache.name + "-cwd")
     cwd.mkdir(parents=True, exist_ok=True)
     env = {"PATH": "/usr/bin:/bin", "PYTHONPATH": str(clone / "factory/python"), "FORGE_REPO_ROOT": str(clone),
            "FORGE_STATE_DIR": str(state), "GIT_OPTIONAL_LOCKS": "0", "FORGE_LRTX_GATEWAY_URL": "http://127.0.0.1:9",
-           "HOME": str(cwd), "LC_ALL": "C.UTF-8"}
+           "HOME": str(cwd), "LC_ALL": "C.UTF-8", "CUDA_VISIBLE_DEVICES": "-1"}
     payload = {**job, "clone": str(clone), "revision": revision, "protected": protected, "writable": writable}
     out = subprocess.run([rp_py, "-s", "-B", "-X", f"pycache_prefix={pycache}", "-c", HARNESS],
                          input=json.dumps(payload), env=env, cwd=cwd, capture_output=True, text=True, timeout=timeout)
