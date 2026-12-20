@@ -2384,6 +2384,64 @@ def bound_amendment_identifier_case(code, draft, issues):
     return bind_draft_uspec_identifiers(draft, bindings)
 
 
+def bound_amendment_source_aliases(operation, code, draft, issues):
+    """Reuse exact delivered callback guard and null-member assignment evidence in an amendment."""
+    rows = draft.get("items", ())
+    if not code or code.get("locator", "").partition(":")[0] != operation or len(rows) != 1 or not issues:
+        return None
+    row, = rows
+    aliases = set()
+    for issue in issues:
+        match = re.fullmatch(r"SWE3_VENDOR_IDENTIFIER:([A-Za-z_]\w*):use the exact sealed C or architecture identifier", issue)
+        if not match:
+            return None
+        aliases.add(match[1])
+    source = strip_comments(code["text"])
+    delivered = {symbol for excerpt in (code, *code.get("support", ()))
+                 for symbol in C_IDENTIFIER.findall(strip_comments(excerpt["text"]))}
+    if aliases & delivered:
+        return None
+    bindings = {alias: exact for alias, exact in operation_macro_bindings(source, issues).items()
+                if re.fullmatch(r"USE_(?:HAL|LL)_[A-Z0-9_]+_REGISTER_CALLBACKS", exact)}
+    if remaining := aliases - bindings.keys():
+        names = platform_hook_names(operation)
+        if not names:
+            return None
+        selector, symbol, alias = names
+        if remaining != {alias}:
+            return None
+        branch = re.search(
+            rf"(?m)^[ \t]*#if[ \t]*\(?[ \t]*{re.escape(selector)}\s*==\s*1\b[^\n]*\n([^#]*)^[ \t]*#else\b",
+            source,
+        )
+        if not branch:
+            return None
+        assignments = re.findall(
+            rf"\bif\s*\(\s*([A-Za-z_]\w*)->([A-Za-z_]\w*Callback)\s*==\s*NULL\s*\)\s*\{{\s*"
+            rf"\1->\2\s*=\s*{re.escape(symbol)}\s*;\s*\}}\s*\1->\2\s*\(\s*\1\s*\)\s*;",
+            branch[1],
+        )
+        if len(assignments) != 1:
+            return None
+        handle, member = assignments[0]
+        field = f"{handle}->{member}"
+        condition = C_IDENTIFIER.sub(lambda token: bindings.get(token[0], token[0]), row["condition"])
+        if (selector not in C_IDENTIFIER.findall(condition)
+                or not re.search(rf"{re.escape(field)}\s+is\s+NULL\b", condition)
+                or not re.search(rf"\bassign\s+(?:the\s+weak\s+default\s+)?{re.escape(alias)}\s+to\s+{re.escape(field)}\b", row["response"])
+                or not re.search(rf"{re.escape(field)}\s+(?:becomes|is)\s+{re.escape(alias)}\b", row["oracle"])
+                or alias in C_IDENTIFIER.findall(row["condition"])):
+            return None
+        bindings[alias] = symbol
+    editable = {"condition", "response", "oracle"}
+    used = {name for field in editable for name in C_IDENTIFIER.findall(row[field])}
+    protected = {name for field, value in row.items() if field not in editable
+                 for name in C_IDENTIFIER.findall(json.dumps(value))}
+    if set(bindings) != aliases or not aliases <= used or aliases & protected:
+        return None
+    return bind_draft_uspec_identifiers(draft, bindings)
+
+
 def bound_amendment_clause_join(operation, code, draft, issues):
     """Repair the punctuation of a complex EARS amendment while preserving its predicates."""
     if not draft.get("items") or not issues or any(not issue.startswith("SWE3_USPEC_FORM:complex:") for issue in issues):
@@ -4453,6 +4511,7 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
                     retry["retry_fields"] = amendment_reference_retry_fields
                     retry["verified_retry"] = lambda draft, pending: (
                         bound_amendment_identifier_case(mat.get("code"), draft, pending)
+                        or bound_amendment_source_aliases(op, mat.get("code"), draft, pending)
                         or bound_amendment_clause_join(op, mat.get("code"), draft, pending)
                         or bound_amendment_invocation_event(op, mat.get("code"), draft, pending)
                     )
