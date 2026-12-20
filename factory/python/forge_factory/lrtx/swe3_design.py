@@ -3502,6 +3502,17 @@ def reference_repair_scope(row, issues, register_fields=()):
     return scope
 
 
+def amendment_reference_retry_fields(draft, issues):
+    """Lock a single amended obligation when only its authority/oracle citations need repair."""
+    rows = draft.get("items", ()) if isinstance(draft, dict) else ()
+    if len(rows) != 1:
+        return ()
+    scope = reference_repair_scope(rows[0], issues)
+    if scope and scope.keys() <= {"authority", "oracle"} and all(names is None for names in scope.values()):
+        return tasks.SingleItemRetryFields("items", tuple(sorted(scope)))
+    return ()
+
+
 def identifier_changes_only(original, proposed, allowed):
     before, after = (re.split(r"(\b[A-Za-z_]\w*\b)", field) for field in (original, proposed))
     return len(before) == len(after) and all(
@@ -4403,6 +4414,7 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
                     sources.append(tasks.source("approved-architecture-scenario", scenario))
                 retry = {}
                 if isinstance(runner, tasks.TaskRunner):
+                    retry["retry_fields"] = amendment_reference_retry_fields
                     retry["verified_retry"] = lambda draft, pending: (
                         bound_amendment_identifier_case(mat.get("code"), draft, pending)
                         or bound_amendment_clause_join(op, mat.get("code"), draft, pending)
