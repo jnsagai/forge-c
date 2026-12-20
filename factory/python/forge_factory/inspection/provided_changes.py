@@ -98,7 +98,7 @@ def linked_defects(ws: Path, rel: str) -> list[dict]:
 
 def _reason(d: dict) -> dict:
     s = d.get("summary") or ""
-    return {"defect": d["id"], "status": d.get("status"), "tests": sorted(set(re.findall(r"\bUT-\d{3}\b", s))),
+    return {"defect": d["id"], "status": d.get("status"), "tests": sorted(set(re.findall(r"\bUT-\d{3,}\b", s))),
             "requirements": list(d.get("requirement_ids") or []),
             "uspecs": sorted(set(re.findall(r"\bUSPEC-[A-Z]+-\d{2,}-\d{2,}\b", s))),
             "required_vs_original": s[:400], "evidence": list(d.get("evidence_refs") or [])[:6]}

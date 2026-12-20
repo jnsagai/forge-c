@@ -126,6 +126,14 @@ server_catalog:
   description: Wrapper for tests/coverage/MC/DC
   server_mandatory: true
   ops:
+  - name: compile_unit
+    logical_tool: Clang/GoogleTest host compile and link
+    mandatory: true
+    status: WRAPPER_TO_CREATE
+    timeout_seconds: 240
+    role_grants:
+    - swe4-author
+    - swe4-inspector
   - name: run_unit
     logical_tool: Unity/CMock/CTest
     mandatory: true

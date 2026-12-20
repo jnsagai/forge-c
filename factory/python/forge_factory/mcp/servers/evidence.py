@@ -268,7 +268,7 @@ def _plan_findings(ws) -> tuple[list[str], int]:
 
 def _gtest_bodies(code: str) -> dict[str, str]:
     """UT id -> body of a GoogleTest TEST(<suite>, UT_nnn) (comment-stripped C++)."""
-    heads = list(re.finditer(r"^[ \t]*TEST(?:_F)?\s*\(\s*\w+\s*,\s*(UT_\d{3})\s*\)\s*\{", code, re.M))
+    heads = list(re.finditer(r"^[ \t]*TEST(?:_F)?\s*\(\s*\w+\s*,\s*(UT_\d{3,})\s*\)\s*\{", code, re.M))
     return {h.group(1).replace("_", "-"): code[h.end():heads[i + 1].start() if i + 1 < len(heads) else len(code)]
             for i, h in enumerate(heads)}
 

@@ -1297,6 +1297,18 @@ def floor(now: float | None = None, since: float | None = None, focus: str | Non
 
     for w in glob.glob(str(state_root() / "workorders/*/workspace")):
         ws = Path(w)
+        staged = ws.parent / "unit-verification"
+        if (staged / "order.json").is_file():
+            from . import swe4_floor
+
+            try:
+                row = swe4_floor.view(staged, start, focus)
+            except (OSError, ValueError, TypeError, KeyError, AttributeError):
+                row = {"wo": ws.parent.name, "state": "UNKNOWN", "note": "SWE.4 checkpoint unavailable",
+                       "phases": {}, "at": "SWE.4", "target": "SWE.4"}
+            if row:
+                orders.append(row)
+            continue
         grouped = ws.parent / "detailed-design"
         if (grouped / "order.json").is_file():
             from . import swe3_floor
@@ -1362,6 +1374,9 @@ def floor(now: float | None = None, since: float | None = None, focus: str | Non
             # A fresh line retry replaces its predecessor's tally as soon as the retry enters the view.
             replaced = {o["retry_of"] for o in counted if o.get("retry_of") and o["retry_of"] != o["wo"]}
             requirements = [o["requirements"] for o in counted if o["wo"] not in replaced and o.get("requirements")]
+        staged = next(iter(reversed(running or here)), None) if ph == "SWE.4" and state != "out" else None
+        staged_cells = staged.get("swe4_cells") if staged else None
+        generic_scope = [o for o in scope if not o.get("swe4_cells")] if ph == "SWE.4" else scope
         halls.append({"id": ph, "name": HALL_NAMES[ph], "state": state, "entered": len(here), "passed": len(passed),
                       "artifacts": _total_tallies(artifacts),
                       "requirements": _total_tallies(requirements) if requirements else None,
@@ -1370,7 +1385,7 @@ def floor(now: float | None = None, since: float | None = None, focus: str | Non
                       "cycle_min": round(sum(cyc) / len(cyc)) if cyc else None,
                       "running": [o["wo"].replace("WO-F014-", "") for o in running],
                       # owner 2026-11-09 ("I dont see the cells"): a just-launched order has no gate entry yet
-                      "cells": _cells(ph, scope, now) if (here or running) and state != "out" else []})
+                      "cells": staged_cells or (_cells(ph, generic_scope, now) if (here or running) and state != "out" else [])})
         if ph == "SWE.2" and state != "out":
             # Show one order's actual SWE.2 steps, even when the shift has several orders.
             aligned = next((row for row in reversed(running or here) if row.get("swe2_progress")), None)

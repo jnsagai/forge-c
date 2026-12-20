@@ -681,7 +681,7 @@ def check_results(raws: list[Path]) -> dict[str, str]:
         if p.suffix not in (".log", ".txt"):
             continue
         # i002 (IWDG SWE.5): an author-defined CHECK printed 'IT-001: PASS'; the colon form counts as well
-        for m in re.finditer(r"^\s*([A-Z]{2,4}-\d{3})([\w-]*):?\s+(PASS|FAIL)\b", p.read_text(errors="replace"), re.M):
+        for m in re.finditer(r"^\s*(UT-\d{3,}|[A-Z]{2,4}-\d{3})([\w-]*):?\s+(PASS|FAIL)\b", p.read_text(errors="replace"), re.M):
             tid, ok = m.group(1), m.group(3)
             if res.get(tid) != "FAIL":
                 res[tid] = ok
@@ -713,7 +713,7 @@ def tagged_tests(files: list[Path], ws: Path) -> list[dict]:
         rel = p.relative_to(ws).as_posix()
         for m in re.finditer(r"/\*\*(.*?)\*/", text, re.S):
             body = m.group(1)
-            ts = list(re.finditer(r"[@\\]test\s+([A-Z]{2,4}-\d{3})", body))
+            ts = list(re.finditer(r"[@\\]test\s+(UT-\d{3,}|[A-Z]{2,4}-\d{3})", body))
             if len(ts) > 1:
                 # CAPA-067 (rc3): one block listing several '@test UT-nnn @verifies ...' lines is valid Doxygen; each
                 # @test takes the @verifies that follows it up to the next @test (only the first was read before)

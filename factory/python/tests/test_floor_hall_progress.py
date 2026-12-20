@@ -6,7 +6,6 @@ import subprocess
 from pathlib import Path
 
 import pytest
-
 from forge_factory.lrtx import floor_api
 
 
@@ -65,3 +64,37 @@ console.log(JSON.stringify({card, grows, aligned, generic, justBeforeGate, accep
     assert ">0.0%</strong>" in result["pending"]
     assert ">60.0%</strong>" in result["shift"] and "Orders passed" in result["shift"]
     assert ">—</strong>" in result["idle"]
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="node not installed")
+def test_staged_swe4_hall_has_ten_fixed_receipted_milestones():
+    page = Path(floor_api.__file__).parents[1].joinpath("dashboard/static/factory-floor.html").read_text()
+    script = "function completedFraction" + page.split("function completedFraction", 1)[1].split("function swe2Cells", 1)[0]
+    script += """
+const esc = (x) => String(x);
+const stages = ["prepare", "strategy", "specification", "specification_review", "implementation",
+  "implementation_review", "execution", "static_verification", "coverage_closure", "final_verification"];
+const cells = stages.map((id) => ({id: `swe4-${id}`, state: "waiting"}));
+const hall = {id: "SWE.4", state: "working", running: ["A"], cells};
+cells[0].state = "done";
+cells[1].state = "done";
+cells[2].bar = {kind: "measured", done: 1, total: 4};
+cells[3].bar = {kind: "estimate", pct: 90};
+const partial = hallProgress(hall, true);
+const blocked = hallProgress({...hall, state: "stopped"}, true);
+cells[2].bar.done = 0;
+const rework = hallProgress(hall, true);
+const legacy = hallProgress({...hall, cells: [{id: "author", bar: {kind: "measured", done: 2, total: 4}},
+  {id: "freeze"}, {id: "inspector"}, {id: "gate"}, {id: "tools"}]}, true);
+cells.forEach((cell) => { cell.state = "done"; });
+const beforeAccept = hallProgress(hall, true);
+const accepted = hallProgress({...hall, state: "done"}, true);
+const shift = hallProgress({...hall, running: ["A", "B"], entered: 3, passed: 1}, false);
+console.log(JSON.stringify({partial, blocked, rework, legacy, beforeAccept, accepted, shift}));
+"""
+    result = json.loads(subprocess.run(["node", "-e", script], capture_output=True, check=True, text=True, timeout=5).stdout)
+    assert ">22.5%</strong>" in result["partial"] and ">22.5%</strong>" in result["blocked"]
+    assert ">20.0%</strong>" in result["rework"]
+    assert ">10.0%</strong>" in result["legacy"]
+    assert ">99.9%</strong>" in result["beforeAccept"] and ">100.0%</strong>" in result["accepted"]
+    assert ">33.3%</strong>" in result["shift"] and "Orders passed" in result["shift"]

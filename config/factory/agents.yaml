@@ -179,6 +179,7 @@ agents:
   - forge-build-mcp.stack_usage
   - forge-analysis-mcp.cppcheck
   - forge-analysis-mcp.clang_analyze
+  - forge-tests-mcp.compile_unit
   - forge-tests-mcp.run_unit
   - forge-tests-mcp.run_integration
   - forge-tests-mcp.llvm_coverage
@@ -204,6 +205,7 @@ agents:
   - forge-docs-mcp.validate_artifact
   - forge-analysis-mcp.cppcheck
   - forge-analysis-mcp.clang_analyze
+  - forge-tests-mcp.compile_unit
   - forge-tests-mcp.run_unit
   - forge-tests-mcp.llvm_coverage
   readonly: true

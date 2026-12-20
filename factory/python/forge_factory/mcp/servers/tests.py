@@ -18,7 +18,8 @@ import shutil
 from pathlib import Path
 from typing import Literal
 
-from ...inspection.defects import integrity, record_integrity, undeclared_test_changes
+from ...common import canonical_json, sha256_bytes, sha256_file
+from ...inspection.defects import CODE_DIRS, integrity, record_integrity, undeclared_test_changes
 from ..sdk import Operation, ToolContext, ToolInput, build_server, result, run_argv, tool_version
 from .build import INCLUDE_DIRS, SOURCE_DIRS
 
@@ -103,7 +104,7 @@ def gtest_ids(paths: list[Path]) -> dict[str, int]:
 
 
 def _gtest_id(suite: str, name: str) -> str:
-    return name.replace("_", "-") if re.fullmatch(r"UT_\d{3}", name) else f"{suite}.{name}"
+    return name.replace("_", "-") if re.fullmatch(r"UT_\d{3,}", name) else f"{suite}.{name}"
 
 
 def gtest_results(xml: Path) -> list[dict]:
@@ -156,7 +157,21 @@ def _host_check_exprs(test: Path, out: bytes, limit: int = 8) -> list[str]:
     return exprs
 
 
-def _run_level(ctx: ToolContext, level: str, coverage: bool) -> dict:
+def unit_compile_inputs(ws: Path) -> dict[str, str]:
+    """Current workspace byte inventory for the compile-only unit-test receipt."""
+    ws = Path(ws)
+    files = {path for directory in (*CODE_DIRS, "software/tests", "configuration")
+             for path in (ws / directory).rglob("*") if path.is_file()}
+    # Vendor/CMSIS headers may be included directly by the host backend.
+    files.update(path for path in (ws / "inputs").rglob("*")
+                 if path.is_file() and path.suffix.lower() in (".h", ".hpp", ".inc", ".c", ".cpp"))
+    manifest = ws / ".forge-run/manifest.json"
+    if manifest.is_file():
+        files.add(manifest)
+    return {path.relative_to(ws).as_posix(): sha256_file(path) for path in sorted(files)}
+
+
+def _run_level(ctx: ToolContext, level: str, coverage: bool, *, compile_only: bool = False) -> dict:
     from ...workflow import unit_target_observation as observation
     from ...workflow import unit_target_timing as timing
     from ...workflow import unit_target_wwdg_timing as wwdg_timing
@@ -172,6 +187,11 @@ def _run_level(ctx: ToolContext, level: str, coverage: bool) -> dict:
     if not tests and not target_adapters:
         return result(ctx, "BLOCKED", f"no {level} tests", issues=[f"NO_TESTS:software/tests/{level}"], tool="clang",
                       metrics={"verification_executed": False})
+    if compile_only and target_adapters:
+        return result(ctx, "BLOCKED", "target unit verification requires a separate compile backend",
+                      issues=["UNIT_COMPILE_TARGET_BACKEND_UNSUPPORTED"], tool="clang",
+                      metrics={"verification_executed": False, "executed_tests": 0})
+    compile_inputs = unit_compile_inputs(ctx.workspace) if compile_only else {}
     srcs = [str(p) for d in SOURCE_DIRS for p in sorted((ctx.workspace / d).glob("*.c"))
             if (ctx.workspace / d).is_dir()]
     from ...workflow.ll_fake import FAKE_DIR, fake_header, internal_calls, modified, reviewed_change
@@ -213,15 +233,17 @@ def _run_level(ctx: ToolContext, level: str, coverage: bool) -> dict:
                 for t in tests if fake and t not in real_ll_tests for n in internal_calls(t.read_text(errors="replace"))]
     if internal:
         return result(ctx, "FAIL", "unit test calls LL test-double internals", issues=internal[:10], tool="clang")
-    bdir = ctx.workspace / "build" / f"tests-{level}"
+    bdir = ctx.workspace / "build" / (f"tests-{level}-compile" if compile_only else f"tests-{level}")
     if bdir.exists():
         shutil.rmtree(bdir)
     bdir.mkdir(parents=True)
     log, passed, failed, issues, ms = b"", 0, 0, [], 0.0
     asserted: list[Path] = []  # runtime (not build) failures - ADR-0008 test-integrity record
-    pop = "run_unit" if level == "unit" else "run_integration"
+    pop = "compile_unit" if compile_only else "run_unit" if level == "unit" else "run_integration"
     per_file = {t: (len(gtest_ids([t])) if t.suffix == ".cpp" else len(check_ids([t]))) or 1
                 for t in tests}  # tests = check ids / gtest TESTs (one executable may hold many)
+    if compile_only:
+        per_file = dict.fromkeys(tests, 1)
     target_total = 0
     for name, adapter, _declaration in target_adapters:
         try:
@@ -240,7 +262,9 @@ def _run_level(ctx: ToolContext, level: str, coverage: bool) -> dict:
             return result(ctx, "BLOCKED", "pinned GoogleTest toolchain unavailable", issues=[str(exc)[:200]],
                           tool="clang++", metrics={"verification_executed": False})
     n_done = n_pass = n_fail = 0
-    write_progress(ctx.workspace, ctx.phase, pop, "tests", total, 0)
+    compiled = {}
+    progress_unit = "builds" if compile_only else "tests"
+    write_progress(ctx.workspace, ctx.phase, pop, progress_unit, total, 0)
     for t in tests:
         exe = bdir / t.stem
         real_ll = t in real_ll_tests
@@ -271,12 +295,19 @@ def _run_level(ctx: ToolContext, level: str, coverage: bool) -> dict:
         log += blog
         if b.exit_code != 0:
             n_done, n_fail = n_done + per_file[t], n_fail + per_file[t]
-            write_progress(ctx.workspace, ctx.phase, pop, "tests", total, n_done, n_pass, n_fail)
+            write_progress(ctx.workspace, ctx.phase, pop, progress_unit, total, n_done, n_pass, n_fail)
             failed += 1
             issues.append(f"BUILD_FAIL:{t.name}")
             # the agent cannot fix what it cannot see; r76: link errors named only 'linker command failed'
             issues += _diag(b.stderr, ctx.workspace, (": error:", ": fatal error:", "undefined reference",  # CAPA-132
                                                       "multiple definition"), 12)
+            continue
+        if compile_only:
+            compiled[t.relative_to(ctx.workspace).as_posix()] = {"executable": exe.name, "sha256": sha256_file(exe)}
+            passed += 1
+            n_done += per_file[t]
+            n_pass += per_file[t]
+            write_progress(ctx.workspace, ctx.phase, pop, progress_unit, total, n_done, n_pass, n_fail)
             continue
         gx = bdir / f"{exe.name}.xml"
         r = run_argv([str(exe), *([f"--gtest_output=xml:{gx}"] if t.suffix == ".cpp" else [])], bdir, 60,
@@ -294,7 +325,7 @@ def _run_level(ctx: ToolContext, level: str, coverage: bool) -> dict:
                 r = dataclasses.replace(r, exit_code=1)  # a skipped or missing TEST never passes
         n_done += per_file[t]
         n_pass, n_fail = (n_pass + per_file[t], n_fail) if r.exit_code == 0 else (n_pass, n_fail + per_file[t])
-        write_progress(ctx.workspace, ctx.phase, pop, "tests", total, n_done, n_pass, n_fail)
+        write_progress(ctx.workspace, ctx.phase, pop, progress_unit, total, n_done, n_pass, n_fail)
         if r.exit_code == 0:
             passed += 1
         else:
@@ -307,6 +338,25 @@ def _run_level(ctx: ToolContext, level: str, coverage: bool) -> dict:
                 continue
             exprs = _host_check_exprs(t, r.stdout)
             issues += exprs or _diag(r.stdout + r.stderr, ctx.workspace, ("FAIL",), 12)
+    if compile_only:
+        if unit_compile_inputs(ctx.workspace) != compile_inputs:
+            issues.append("UNIT_COMPILE_INPUT_CHANGED")
+        compiler = {"clang": tool_version("clang")}
+        if gt:
+            compiler.update(clangxx=tool_version("clang++"), gtest=gt["record_sha256"],
+                            gtest_main=sha256_file(Path(gt["gtest"]).with_name("libgtest_main.a")))
+        input_digest = sha256_bytes(canonical_json(compile_inputs))
+        status = "FAIL" if failed or issues else "PASS"
+        binding = {"schema": "forge-c/unit-compile/1", "status": status, "inputs": compile_inputs,
+                   "input_sha256": input_digest, "coverage": coverage, "toolchain": compiler,
+                   "executables": compiled, "executed_tests": 0}
+        write_progress(ctx.workspace, ctx.phase, pop, progress_unit, total, n_done, n_pass, n_fail, running=False)
+        return result(ctx, status, f"unit compile/link: {passed} built, {failed} failed (HOST)",
+                      [ctx.store(log), ctx.store(canonical_json(binding), "json")], issues,
+                      {"executed_tests": 0, "compiled": passed, "failed": failed, "environment": "host",
+                       "target_evidence": False, "compile_input_sha256": input_digest},
+                      "clang host unit-test build", compiler["clang"], 0 if status == "PASS" else 1,
+                      input_obj={"coverage": coverage}, output_bytes=log)
     target_metrics, target_refs, target_tests, target_summaries = {}, [], [], []
     integrity_files = list(tests)
     for name, adapter, declaration in target_adapters:
@@ -437,6 +487,10 @@ def _build_gtest(ctx: ToolContext, t: Path, exe: Path, bdir: Path, incs: list[st
     return b, log
 
 
+def compile_unit(ctx: ToolContext, a: RunIn) -> dict:
+    return _run_level(ctx, "unit", a.coverage, compile_only=True)
+
+
 def run_unit(ctx: ToolContext, a: RunIn) -> dict:
     return _run_level(ctx, "unit", a.coverage)
 
@@ -497,6 +551,9 @@ def llvm_coverage(ctx: ToolContext, a: CovIn) -> dict:
         refs.append(ctx.store(json.dumps({"schema": "forge-c/coverage-gaps/1", "gaps": gaps}, indent=1).encode(),
                               "json"))
         metrics = {"uncovered_count": len(gaps), "uncovered_artifact": refs[-1], **metrics}
+    counts = {key + "_count": totals.get(name, {}).get("count")
+              for key, name in (("line", "lines"), ("branch", "branches"), ("mcdc", "mcdc"))}
+    metrics = {**counts, **metrics}
     if scope is not None:  # CAPA-060 (b006): a delivery's headers hold far more than the scope (ST: 28k lines, 1.2%)
         metrics.update(scope)
         summary = (f"scope ({scope['scope_functions']} delivered functions): functions {scope['scope_function_pct']}% "
@@ -630,7 +687,11 @@ def _scope_coverage(ctx: ToolContext, prof: Path, objs: list[str], srcs: list[st
     def pct(hit: int, n: int) -> float | None:
         return round(100.0 * hit / n, 2) if n else None
 
-    return {"scope_functions": len(names), "scope_function_pct": pct(sum(f["count"] > 0 for f in best.values()), len(names)),
+    return {"scope_functions": len(names), "scope_inventory_sha256": sha256_bytes(canonical_json(sorted(names))),
+            "scope_missing_count": len(names - set(best)),
+            "scope_unexecuted_count": len(names - {n for n, f in best.items() if f["count"] > 0}),
+            "scope_region_count": len(regions), "scope_branch_count": 2 * len(branches),
+            "scope_function_pct": pct(sum(f["count"] > 0 for f in best.values()), len(names)),
             "scope_region_pct": pct(sum(rg[4] > 0 for rg in regions), len(regions)),
             "scope_branch_pct": pct(sum((b[4] > 0) + (b[5] > 0) for b in branches), 2 * len(branches)),
             "scope_not_executed": sorted(names - {n for n, f in best.items() if f["count"] > 0}),
@@ -798,6 +859,8 @@ def run_robot(ctx: ToolContext, a: RobotIn) -> dict:
 
 
 OPERATIONS = [
+    Operation("compile_unit", RunIn, compile_unit, "Compile and link host unit tests using the run_unit build "
+              "backend without executing tests or generating runtime coverage evidence."),
     Operation("run_unit", RunIn, run_unit, "Build+run software/tests/unit/test_*.c (self-checking C) and "
               "test_*.cpp (GoogleTest) on host (coverage optional)."),
     Operation("run_integration", RunIn, run_integration, "Build+run integration (or software-level) host tests."),

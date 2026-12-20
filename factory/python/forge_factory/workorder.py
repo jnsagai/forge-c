@@ -1434,7 +1434,20 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--swe3-previous", type=Path, help="prior grouped SWE.3 detailed-design directory for verified reuse")
     ap.add_argument("--swe3-pilot-operation", action="append", default=[], help="explicit qualification-only operation")
     ap.add_argument("--swe3-through", default="handoff", help="last stage of a qualification-only order")
+    ap.add_argument("--swe4-from", type=Path, help="sealed accepted SWE.3 detailed-design directory for staged SWE.4")
+    ap.add_argument("--swe4-previous", type=Path, help="previous staged SWE.4 unit-verification directory for exact approved test-specification reuse")
     a = ap.parse_args(argv)
+    if a.swe4_from:
+        from .lrtx.swe4_order import launch as launch_swe4
+
+        if (a.purpose != "ASPICE_ONLY" or a.stop_after != "SWE.4" or not a.profile or a.resume_from or a.example
+                or a.durable_launch or a.rework_from or a.intake_only or a.swe3_from or a.swe3_previous or a.swe3_pilot_operation):
+            ap.error("--swe4-from requires --purpose ASPICE_ONLY, --stop-after SWE.4 and --profile")
+        rid = launch_swe4(a.wo, a.swe4_from, a.profile, previous=a.swe4_previous)
+        print(json.dumps({"work_order": a.wo, "fabro_run_id": rid, "phase": "SWE.4", "status": "ADMITTED"}))
+        return 0
+    if a.swe4_previous:
+        ap.error("--swe4-previous requires --swe4-from")
     if a.swe3_from:
         from .lrtx.swe3_order import launch
 
