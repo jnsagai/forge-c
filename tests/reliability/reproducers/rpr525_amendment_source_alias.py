@@ -1,0 +1,52 @@
+"""RPR-525: source-bound callback and guard alias correction in a single amendment."""
+import copy
+from forge_factory.lrtx import swe3_design as design
+
+def fixture(family, mode="DMA"):
+    op=f"HAL_{family}_{mode}_DeInit"
+    selector=f"USE_HAL_{family}_REGISTER_CALLBACKS"
+    guard_alias=f"USE_{family}_REGISTER_CALLBACKS"
+    callback=f"HAL_{family}_{mode}_MspDeInit"
+    hook_alias=f"HAL_{family}_MspDeInit"
+    member=f"h->{mode}_MspDeInitCallback"
+    code={"locator":op+":L10-L20","text":f"""
+#if ({selector} == 1)
+  if ({member} == NULL)
+  {{
+    {member} = {callback};
+  }}
+  {member}(h);
+#else
+  {callback}(h);
+#endif
+"""}
+    row={"form":"complex","condition":f"where initialised, if {guard_alias} is defined and {member} is NULL",
+         "response":f"assign the weak default {hook_alias} to {member} before invoking it",
+         "oracle":f"In a build with {guard_alias} == 1 assert that {member} becomes {hook_alias} and that {hook_alias}(h) runs.",
+         "authority":"Approved architecture scenario and delivered source.", "requirements":["USWR-1"]}
+    draft={"items":[row]}
+    issues=[f"SWE3_VENDOR_IDENTIFIER:{name}:use the exact sealed C or architecture identifier" for name in (hook_alias,guard_alias)]
+    expected=design.bind_draft_uspec_identifiers(draft,{hook_alias:callback,guard_alias:selector})
+    return op,code,draft,issues,expected
+
+bind=getattr(design,"bound_amendment_source_aliases",lambda op,code,draft,issues:None)
+ok=True
+for module,mode in (("SPI","DMA"),("ADC","IT"),("USART","TX")):
+    op,code,draft,issues,expected=fixture(module,mode)
+    before=copy.deepcopy(draft)
+    ok=ok and bind(op,code,draft,issues)==expected and draft==before
+for fault in ("wrong_locator","preinstalled","extra_issue","authority","already_exists","wrong_oracle","wrong_branch"):
+    op,code,draft,issues,_=fixture("I2C")
+    if fault=="wrong_locator":code["locator"]="different:L10-L20"
+    if fault=="preinstalled":draft["items"][0]["condition"]=draft["items"][0]["condition"].replace("is NULL","is not NULL")
+    if fault=="extra_issue":issues.append("SWE3_USPEC_FORM:complex:unrelated finding")
+    if fault=="authority":draft["items"][0]["authority"]+=" HAL_I2C_MspDeInit"
+    if fault=="already_exists":code["support"]=[{"text":"void HAL_I2C_MspDeInit(void);"}]
+    if fault=="wrong_oracle":draft["items"][0]["oracle"]="HAL_I2C_MspDeInit was mentioned without a member assignment oracle."
+    if fault=="wrong_branch":code["text"]=code["text"].replace("== 1","== 0",1)
+    if bind(op,code,draft,issues) is not None:raise RuntimeError("unsafe alias correction: "+fault)
+if not ok:
+    print("SYMPTOM_PRESENT:SOURCE_ALIAS_AMENDMENT_ROUTING")
+    raise SystemExit(1)
+print("SYMPTOM_ABSENT")
+
