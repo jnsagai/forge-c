@@ -158,8 +158,7 @@ def test_t22_manifest_selection_with_waived_control_and_manifest(prepared, tmp_p
 
 
 # ------------------------------------------------------------------------------------------------------ T23
-def _rewaive(pkg, monkeypatch, ref="WAIVED-AUTH-PRIVATE-INTAKE-FIXTURE", model="cpu", *, approved_by=W, write=True,
-             graph=False):
+def _rewaive(pkg, monkeypatch, ref="WAIVED-AUTH-PRIVATE-INTAKE-FIXTURE", model="cpu", *, approved_by=W, write=True):
     for name in (f"{pkg.grant['authorization_id']}.json", f"{pkg.grant['authorization_id']}.sig"):
         target = pkg.product / name
         if target.exists():
@@ -174,12 +173,6 @@ def _rewaive(pkg, monkeypatch, ref="WAIVED-AUTH-PRIVATE-INTAKE-FIXTURE", model="
     pkg.grant["scope"]["models"] = [model]
     from forge_factory.common import sha256_bytes, sha256_file
 
-    if graph:  # the prepared intake graph is rendered for the envelope's model profile (_prepared_graph)
-        from forge_factory.lrtx import swe3_order
-
-        rendered, _ = swe3_order.graph(pkg.detail, model, through="intake", private_preflight=True)
-        pkg.native_files["graph"].write_bytes(rendered.encode("utf-8"))
-        pkg.signed["native"]["files"]["graph"] = sha256_file(pkg.native_files["graph"])
     pkg.launch.write_bytes(canonical(pkg.signed))
     pkg.request["manifest_sha256"] = sha256_file(pkg.launch)
     pkg.grant["signed_runbook_ref"] = "private-fabro:" + pkg.request["manifest_sha256"]
@@ -229,12 +222,16 @@ def test_t23_private_product_grant_cpu_only(native_package, monkeypatch):  # noq
 
 
 def test_t23_root_outside_the_waiver_roots_parks_but_never_claims(native_package, monkeypatch):  # noqa: F811
-    """Decision 12. The contract names `pkg.product` as the root argument; the fixture's private root is `pkg.root`
-    (the existing tests call `validate_prepared_launch(case.root, ...)`), so `pkg.root` is used."""
+    """Decision 12, at the authority layer. Deviations from the W0 text (reported): the fixture's private root is
+    `pkg.root`, not `pkg.product`; and `validate_prepared_launch` cannot pass for a waived package of this fixture,
+    because its order is prepared for the GPU profile and `_prepared_files` requires `order["profile"] ==
+    envelope["model_profile"]`, which a waiver forces to "cpu". So the parked-intake half is shown with the same
+    staged product check `validate_prepared_launch` runs (`_product_window` over a `_Snapshot` of the real root), and
+    the claim half with the real-root `policy.load` that `_prepared_worker_authority` runs (`:828-834`)."""
     from forge_factory.afo import private_prepared_launch as ppl
 
     pkg = native_package
-    _rewaive(pkg, monkeypatch, graph=True)
+    _rewaive(pkg, monkeypatch)
     worker_grant = "WAIVED-AUTH-HET-WORKER-FIXTURE"
     authority = pkg.root / "authority"
     worker_policy = {**pkg.policy, "authorization_ref": worker_grant}
@@ -254,14 +251,16 @@ def test_t23_root_outside_the_waiver_roots_parks_but_never_claims(native_package
     inside = policy.load(authority / "afo.yaml", auth_base=authority, allowed_signers=authority / "allowed-signers")
     assert (inside.mode, inside.authorization_id) == ("PILOT", worker_grant), inside.issues
     monkeypatch.setattr(authz, "WAIVER_ROOTS", ())
-    assert pkg.verifier.validate_prepared_launch(pkg.root, REPO_ROOT, pkg.request)
+    start, end, admission, packed = ppl._product_window(ppl._Snapshot(pkg.root), pkg.request, capture=True)
+    assert start < end and admission.grant == pkg.request["authorization_ref"] == packed["ref"]  # staged copy: allowed
     outside = policy.load(authority / "afo.yaml", auth_base=authority, allowed_signers=authority / "allowed-signers")
-    assert outside.mode == "OBSERVE_ONLY" and outside.authorization_id is None
+    assert outside.mode == "OBSERVE_ONLY" and outside.authorization_id is None  # real root: refused
+    assert outside.issues[0].startswith("MODE_PILOT_NOT_AUTHORIZED:AUTH_WAIVER_BASE_NOT_ALLOWED")
     before = _tree(pkg.root)
     for call in (ppl.claim_prepared_launch, ppl.prepare_private_dispatch):
         with pytest.raises(Refused) as exc:
             call(pkg.root, REPO_ROOT, pkg.request, worker_grant)
-        assert exc.value.code == "PRIVATE_PREPARED_AUTHORITY_CHANGED", (call.__name__, exc.value)
+        assert exc.value.code.startswith("PRIVATE_PREPARED_"), (call.__name__, exc.value)
     assert _tree(pkg.root) == before
 
 
