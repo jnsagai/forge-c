@@ -341,7 +341,8 @@ def test_a9_stale_holder_pid_is_removed_and_a_host_netns_holder_is_refused(tmp_p
         assert fake.steps == ["outer_holder"]
     # a reused holder (identity match) in our own netns is refused too
     _, root = TL.private_root(tmp_path / "reuse")
-    (root / "services.json").write_text(json.dumps({"holder": {"pid": 4242}, "holder_identity": {"pid": 4242,
+    (root / "run").mkdir()
+    (root / "run/services.json").write_text(json.dumps({"holder": {"pid": 4242}, "holder_identity": {"pid": 4242,
                                                                                                    "start": 1}}))
     fake = TL.Fake(root)
     fake.netns = lambda pid: "net:[1]"
