@@ -29,6 +29,7 @@ from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from fractions import Fraction
+from functools import lru_cache
 from pathlib import Path
 
 from .durable import Refused, canonical, digest, immutable_bytes, immutable_json
@@ -1515,8 +1516,14 @@ class Ledger:
                 raise Refused("LEDGER_INCOMPLETE", path.name)
             match = re.fullmatch(rf"{role}-(\d+|auth-\d+)\.({'|'.join(LEDGER_STATES)})\.json", path.name)
             if match:
-                key = match[1] if match[1].startswith("auth-") else int(match[1])
+                sequence = match[1]
+                number = int(sequence.removeprefix("auth-"))
+                key = f"auth-{number}" if sequence.startswith("auth-") else number
+                if number < 1 or sequence != str(key) or match[2] in out.get(key, {}):
+                    raise Refused("LEDGER_INVALID", "noncanonical attempt filename")
                 out.setdefault(key, {})[match[2]] = path
+            elif path.name.startswith(role + "-"):
+                raise Refused("LEDGER_INVALID", "unknown attempt filename")
         return out
 
 
@@ -1734,7 +1741,8 @@ def replay_body(workers, body: bytes, cap: int | None, *, overrides: bool = True
 
 
 async def send(ctx: SendContext, *, item: str, arm: str, role: str, body: bytes, cap: int, n: int,
-               retry_of: int | None, sealed_sha256: str | None = None, max_tokens: int | None = None) -> dict:
+               retry_of: int | None, sealed_sha256: str | None = None, max_tokens: int | None = None,
+               pacer: Pacer | None = None) -> dict:
     """One send: the nine steps of section 5.2. Returns {"state": ..., "reply": ..., "finish_reason": ...}."""
     from ..llm_gateway import strip_reasoning
     from ..lrtx.compute_workers import WorkerUnavailable
@@ -1753,10 +1761,17 @@ async def send(ctx: SendContext, *, item: str, arm: str, role: str, body: bytes,
 
     # 0. Pre-send guards (sections 5.5/5.6, B4): a violation retires the lifetime or stops the stage; a pause
     # reason defers the send. Either way nothing is reserved or sent.
+    if _STAGE_ACTIVE and (not isinstance(pacer, Pacer) or pacer.guard is not ctx.guard):
+        raise Refused("REPLAY_PACER_REQUIRED")
     if ctx.guard is not None:
-        reasons = ctx.guard.check()
-        if reasons:
-            return {"state": "PAUSED", "reasons": reasons}
+        if pacer is not None:
+            # Keep the guard observation and its quiet-period latch serialized with the periodic sampler.
+            if not pacer.ready():
+                return {"state": "PAUSED", "reasons": ["PACING_PAUSED"]}
+        else:
+            reasons = ctx.guard.check()
+            if reasons:
+                return {"state": "PAUSED", "reasons": reasons}
     # 1. Authority (section 6). An authority refusal has no reservation and no `n`.
     try:
         (ctx.authority or (lambda: authority_check(ctx.root, ctx.manifest_sha256)))()
@@ -1883,9 +1898,28 @@ async def record_lifetime(root: Path, k: int, workers, instance: dict) -> dict:
     """Section 4 Lifetimes, completed by the driver once its workers run: the launcher's record of lifetime `k`
     (`ROOT/run/lifetimes/<k>.json`) plus the digest of every worker receipt, published once as
     `ROOT/ledger/lifetimes/<k>.json`. More than MAX_LIFETIMES lifetimes make the stage INCOMPLETE (EXP-D16)."""
-    if not 1 <= k <= MAX_LIFETIMES:
+    if type(k) is not int or k < 1:
         raise StageStop("LIFETIMES_EXHAUSTED")
-    launched = _read_json(root / "run/lifetimes" / f"{k}.json", 64 * 1024)
+    path = root / "run/lifetimes" / f"{k}.json"
+    if not path.is_file() and k > MAX_LIFETIMES:
+        raise StageStop("LIFETIMES_EXHAUSTED")
+    launched = immutable_record(path, 64 * 1024)
+    stage = launched.get("stage")
+    if stage is None and not _STAGE_ACTIVE:
+        # Historic synthetic fixtures predate the stage field.
+        used = k
+    elif stage in MODEL_STAGES:
+        used = 0
+        for prior in (root / "run/lifetimes").glob("*.json"):
+            row = immutable_record(prior, 64 * 1024)
+            if not prior.stem.isdigit() or row.get("k") != int(prior.stem) or row.get("stage") not in MODEL_STAGES:
+                raise Refused("LIFETIME_INSTANCE_CHANGED")
+            if row["stage"] == stage:
+                used += 1
+    else:
+        raise Refused("LIFETIME_INSTANCE_CHANGED")
+    if used > MAX_LIFETIMES:
+        raise StageStop("LIFETIMES_EXHAUSTED")
     if not isinstance(launched, dict) or launched.get("k") != k \
             or launched.get("provider_instance_sha256") != digest(instance):
         raise Refused("LIFETIME_INSTANCE_CHANGED")
@@ -2165,6 +2199,7 @@ def t_cdf(t: float, df: int) -> float:
     return 1 - tail if t > 0 else tail
 
 
+@lru_cache(maxsize=64)
 def t_quantile(p: float, df: int) -> float:
     lo, hi = -100.0, 100.0
     for _ in range(200):
@@ -2269,14 +2304,67 @@ def simulate(seed: int, n: int, sigma: float, aa_log_ratios: list[float], draws:
                     sample = [rng.gauss(delta, sigma) for _ in range(n)]
                 else:
                     sample = [rng.choice(aa_log_ratios) + delta for _ in range(n)]
-                if len(set(sample)) < 2:
-                    rates[kind]["NONE"] += 1
-                    continue
                 ci = t_interval(sample)
                 rates[kind]["BETTER" if ci["upper"] < LN_BETTER else "WORSE" if ci["lower"] > LN_WORSE else "NONE"] += 1
             rates[kind] = {key: value / draws for key, value in rates[kind].items()}
         out[label] = rates
     return {"seed": seed, "n": n, "sigma": sigma, "draws": draws, "rates": out}
+
+
+def stage_a_summary(manifest: dict, manifest_sha256: str, outcomes: dict) -> dict:
+    """Apply the pre-registered A/A stop and extension rules to separately accounted control replicas."""
+    sample = manifest["A6"]
+    selected = manifest["B24"]
+    result = {"schema": "forge-c/exp001-replay-stage-a/1", "manifest_sha256": manifest_sha256,
+              "items": outcomes, "control_truncation": None, "aa_interval": None, "simulation": None,
+              "selected": selected, "status": "READY"}
+    if manifest["stage_a_reduced"]:
+        if outcomes:
+            raise Refused("STAGE_A_REDUCED_UNEXPECTED_OUTCOME")
+        result["status"] = "STAGE_A_REDUCED"
+        return result
+    if set(outcomes) != set(sample) or any(set(pair) != {"control-1", "control-2"} for pair in outcomes.values()):
+        raise Refused("STAGE_A_INCOMPLETE")
+    ratios, truncated = [], 0
+    for item in sample:
+        pair = outcomes[item]
+        complete = []
+        for arm in ("control-1", "control-2"):
+            answer = pair[arm]
+            if answer.get("state") != "QUIESCENT" or answer.get("finish_reason") != "stop":
+                truncated += 1
+                continue
+            tokens = answer.get("output_tokens")
+            if type(tokens) is not int or tokens <= 0:
+                raise Refused("STAGE_A_ACCOUNTING_INCOMPLETE")
+            complete.append(tokens)
+        if len(complete) == 2:
+            ratios.append(math.log(complete[0] / complete[1]))
+    completed = [answer for pair in outcomes.values() for answer in pair.values()
+                 if answer.get("state") == "QUIESCENT" and type(answer.get("output_tokens")) is int
+                 and isinstance(answer.get("total_ms"), (int, float)) and answer["total_ms"] > 0]
+    if completed:
+        seconds = sum(answer["total_ms"] for answer in completed) / 1000
+        tokens = sum(answer["output_tokens"] for answer in completed)
+        result["author_rate"] = {"output_tokens": tokens, "elapsed_s": seconds,
+                                 "effective_output_tokens_per_s": tokens / seconds,
+                                 "measured_replies": len(completed)}
+    result["control_truncation"] = truncated / (2 * len(sample))
+    if result["control_truncation"] > 0.20:
+        result.update(status="INCONCLUSIVE", rule="1b", selected=[])
+        return result
+    if len(ratios) < A_MIN:
+        result["status"] = "STAGE_A_REDUCED"
+        return result
+    interval = t_interval(ratios)
+    result["aa_interval"] = interval
+    if interval["lower"] > 0 or interval["upper"] < 0:
+        result.update(status="INCONCLUSIVE", rule="1c", selected=[])
+        return result
+    if interval["sd"] > 0.4:
+        result["selected"] = manifest["B32"]
+    result["simulation"] = simulate(manifest["simulation_seed"], len(result["selected"]), interval["sd"], ratios)
+    return result
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -4004,7 +4092,282 @@ async def _seal_async(root: Path, k: int, config: dict) -> None:
         raise pacer.sample_error
 
 
-STAGE_RUNNERS = {"m0": m0_stage, "seal": seal_stage}
+def immutable_record(path: Path, limit: int = MAX_RECORD) -> dict:
+    raw = _read_production(path, limit, immutable=True)
+    try:
+        record = json.loads(raw)
+    except (ValueError, UnicodeError) as exc:
+        raise Refused("LEDGER_INVALID", path.name) from exc
+    if not isinstance(record, dict) or canonical(record) != raw:
+        raise Refused("LEDGER_INVALID", path.name)
+    return record
+
+
+# Fields that must survive RESERVED -> SENT -> terminal without modification.
+ATTEMPT_BINDINGS = ("accounting", "body_sha256", "input_tokens_reserved", "output_cap", "reserved_tokens",
+                    "provider_instance", "provider_instance_sha256", "item", "arm", "role", "n", "retry_of",
+                    "lifetime", "client_body_sha256", "worker_receipt_sha256_before")
+
+
+def checked_role_attempts(ledger: Ledger, item: str, arm: str, role: str, *, body: bytes | None = None,
+                          cap: int | None = None, sealed_sha256: str | None = None,
+                          max_tokens: int | None = None, allow_pending: bool = False,
+                          current_lifetime: int | None = None) -> dict:
+    """Validate every attempt before it can affect resume, retry, or scoring."""
+    records = {}
+    folder = ledger.root / "ledger" / item / arm
+    if not folder.resolve().is_relative_to(ledger.root.resolve()) or any(
+            path.is_symlink() for path in (ledger.root / "ledger", folder.parent, folder)):
+        raise Refused("LEDGER_INVALID", "attempt directory")
+    files = ledger.files(item, arm, role)
+    numbered = sorted(n for n in files if type(n) is int)
+    if numbered != list(range(1, len(numbered) + 1)):
+        raise Refused("LEDGER_INVALID", "attempt sequence")
+    completed = 0
+    stage = "stage-a" if arm in ("control-1", "control-2") else "stage-b"
+
+    def recorded_lifetime(k):
+        if current_lifetime is not None and k > current_lifetime:
+            raise Refused("LEDGER_INVALID", "future lifetime")
+        if not _STAGE_ACTIVE:
+            return None
+        row = immutable_record(ledger.root / "ledger/lifetimes" / f"{k}.json")
+        launch = immutable_record(ledger.root / "run/lifetimes" / f"{k}.json")
+        from ..lrtx.compute_profile import REFERENCE_MODELS
+        receipts = row.get("worker_receipts")
+        if (row.get("k") != k or row.get("stage") != stage or launch.get("stage") != stage
+                or not isinstance(receipts, dict) or set(receipts) != set(REFERENCE_MODELS.values())
+                or any(not isinstance(sha, str) or not _HEX64.fullmatch(sha) for sha in receipts.values())
+                or {key: value for key, value in row.items() if key != "worker_receipts"} != launch):
+            raise Refused("LEDGER_INVALID", "stage lifetime binding")
+        return row
+
+    for n, states in files.items():
+        rows = {}
+        for state, path in states.items():
+            if path != ledger.path(item, arm, role, n, state):
+                raise Refused("LEDGER_INVALID", "attempt filename")
+            row = immutable_record(path)
+            if (row.get("item"), row.get("arm"), row.get("role")) != (item, arm, role):
+                raise Refused("LEDGER_INVALID", "identity")
+            validate_record(state, row, states)
+            expected_n = n if type(n) is int else None
+            if row.get("n") != expected_n or type(row.get("lifetime")) is not int or row["lifetime"] < 1:
+                raise Refused("LEDGER_INVALID", "attempt identity")
+            recorded_lifetime(row["lifetime"])
+            if type(n) is int and row.get("retry_of") != (n - 1 if n > 1 else None):
+                raise Refused("LEDGER_INVALID", "retry binding")
+            rows[state] = row
+        if isinstance(n, str):
+            if set(rows) != {"REFUSED"} or rows["REFUSED"]["reserved"]:
+                raise Refused("LEDGER_INVALID", "authority refusal")
+            records[n] = rows
+            continue
+        states_set = set(rows)
+        terminals = states_set & {"REFUSED", "UNKNOWN", "QUIESCENT"}
+        if len(terminals) > 1 or (not terminals and not allow_pending):
+            raise Refused("LEDGER_INVALID" if terminals else "LEDGER_INCOMPLETE", "terminal state")
+        reserved, sent = rows.get("RESERVED"), rows.get("SENT")
+        refusal = rows.get("REFUSED")
+        terminal = rows.get("QUIESCENT") or rows.get("UNKNOWN")
+        if sent and not reserved or terminal and not sent or refusal and (sent or refusal["reserved"] != bool(reserved)):
+            raise Refused("LEDGER_INVALID", "attempt transition")
+        if not reserved and not refusal:
+            raise Refused("LEDGER_INVALID", "attempt reservation")
+        if reserved:
+            if (body is not None and hashlib.sha256(body).hexdigest() != reserved.get("client_body_sha256")
+                    or sealed_sha256 is not None and reserved["body_sha256"] != sealed_sha256
+                    or cap is not None and reserved["output_cap"] > cap
+                    or max_tokens is not None and reserved["output_cap"] != max_tokens):
+                raise Refused("LEDGER_INVALID", "sealed request binding")
+            for row in (sent, terminal):
+                if row is not None and any(row.get(key) != reserved.get(key) for key in ATTEMPT_BINDINGS):
+                    raise Refused("LEDGER_INVALID", "request binding changed")
+            if sent and terminal and sent["sent_at"] != terminal["sent_at"]:
+                raise Refused("LEDGER_INVALID", "send timestamp changed")
+            if refusal and refusal["lifetime"] != reserved["lifetime"]:
+                # A crash-proven RESERVED-only refusal is recorded by the next lifetime.
+                if refusal["refusal_code"] != "RESUMED_BEFORE_SEND" or refusal["lifetime"] < reserved["lifetime"]:
+                    raise Refused("LEDGER_INVALID", "refusal lifetime")
+            if _STAGE_ACTIVE:
+                from ..lrtx.compute_profile import REFERENCE_MODELS
+                lifetime = recorded_lifetime(reserved["lifetime"])
+                if (lifetime.get("provider_instance_sha256") != reserved["provider_instance_sha256"]
+                        or reserved.get("worker_receipt_sha256_before") != lifetime.get("worker_receipts", {}).get(REFERENCE_MODELS[role])):
+                    raise Refused("LEDGER_INVALID", "provider lifetime binding")
+        if "QUIESCENT" in rows:
+            completed += 1
+            row = rows["QUIESCENT"]
+            reply = _read_production(ledger.root / "replies" / item / arm / f"{role}-{n}.txt",
+                                     MAX_CAPTURE, immutable=True)
+            finish = row.get("finish_reason")
+            after = row.get("worker_receipt_sha256_after")
+            if (hashlib.sha256(reply).hexdigest() != row.get("reply_sha256") or n != numbered[-1]
+                    or not isinstance(finish, str) or not finish or after != row.get("worker_receipt_sha256_before")
+                    or row.get("quiescence_ref") != f"replay-completion:{after}:{finish}"[:200]
+                    or type(row.get("total_ms")) not in (int, float) or row["total_ms"] < 0):
+                raise Refused("LEDGER_INVALID", "reply binding or resampling")
+        if "UNKNOWN" in rows:
+            row = rows["UNKNOWN"]
+            if row["charge"] != row["reserved_tokens"] or row["reported_tokens"] is not None:
+                raise Refused("LEDGER_INVALID", "unknown accounting")
+        records[n] = rows
+    if completed > 1:
+        raise Refused("LEDGER_INVALID", "completed outcome")
+    unknowns = refusals = 0
+    previous_lifetime = last_unknown_lifetime = 0
+    terminal_stop = False
+    for n in numbered:
+        rows = records[n]
+        if terminal_stop or unknowns >= 2 or refusals > 2:
+            raise Refused("LEDGER_INVALID", "retry after terminal outcome")
+        initial = rows.get("RESERVED") or rows.get("REFUSED")
+        lifetime = initial["lifetime"]
+        if lifetime < previous_lifetime or lifetime <= last_unknown_lifetime:
+            raise Refused("LEDGER_INVALID", "retry lifetime")
+        previous_lifetime = max(row["lifetime"] for row in rows.values())
+        if "UNKNOWN" in rows:
+            unknowns += 1
+            last_unknown_lifetime = rows["UNKNOWN"]["lifetime"]
+        elif "REFUSED" in rows:
+            refusals += 1
+            terminal_stop = rows["REFUSED"]["refusal_code"] in TERMINAL_REFUSALS
+        elif "QUIESCENT" in rows:
+            terminal_stop = True
+        else:
+            terminal_stop = True  # only the last attempt may await crash reconciliation
+    return records
+
+
+def completed_role(records: dict) -> dict:
+    """Project a validated quiescent result without resampling the original reply."""
+    completed = [row["QUIESCENT"] for row in records.values() if "QUIESCENT" in row]
+    if len(completed) != 1:
+        raise Refused("LEDGER_INVALID", "completed outcome")
+    record = completed[0]
+    return {"state": "QUIESCENT", "n": record["n"], "finish_reason": record["finish_reason"],
+            "output_tokens": record["output_tokens"], "input_tokens": record["input_tokens"],
+            "total_ms": record["total_ms"], "reply_sha256": record["reply_sha256"]}
+
+
+async def execute_role(ctx: SendContext, pacer: Pacer, *, item: str, arm: str, role: str,
+                       body: bytes, cap: int, sealed_sha256: str | None = None,
+                       max_tokens: int | None = None) -> dict:
+    """Run the bounded original retry policy, preserving prior replies and all attempts on resume."""
+    ledger = Ledger(ctx.root)
+    bindings = dict(body=body, cap=cap, sealed_sha256=sealed_sha256, max_tokens=max_tokens, current_lifetime=ctx.lifetime)
+    checked_role_attempts(ledger, item, arm, role, allow_pending=True, **bindings)
+    resume(ledger, item, arm, role, ctx.lifetime)
+    loop = asyncio.get_running_loop()
+    while True:
+        records = checked_role_attempts(ledger, item, arm, role, **bindings)
+        action = next_send(ledger, item, arm, role, ctx.lifetime)
+        authority_refusals = [rows["REFUSED"] for n, rows in records.items() if isinstance(n, str)]
+        if authority_refusals:
+            raise StageStop(authority_refusals[-1]["refusal_code"])
+        if action["action"] == "DONE":
+            return completed_role(records)
+        if action["action"] == "WAIT_NEW_LIFETIME" or ctx.workers.retirement_required:
+            raise RetireLifetime("REPLAY_WORKER_LIFETIME_RETIRED")
+        if action["action"] != "SEND":
+            return {"state": action["action"], "code": action["code"]}
+
+        def paced_send():
+            with pacer.work():
+                return asyncio.run_coroutine_threadsafe(
+                    send(ctx, item=item, arm=arm, role=role, body=body, cap=cap,
+                         n=action["n"], retry_of=action["retry_of"], sealed_sha256=sealed_sha256,
+                         max_tokens=max_tokens, pacer=pacer), loop).result()
+        outcome = await asyncio.to_thread(paced_send)
+        if outcome["state"] == "UNKNOWN" or ctx.workers.retirement_required:
+            # The ledger keeps the failed attempt. Never try another case on a retired instance.
+            raise RetireLifetime("REPLAY_WORKER_LIFETIME_RETIRED")
+
+
+async def stage_a_execute(ctx: SendContext, pacer: Pacer, manifest: dict) -> dict:
+    """Stage A uses the control unchanged, twice per sealed A6 item, with separate ledger arms."""
+    import base64
+
+    if manifest["stage_a_reduced"]:
+        return stage_a_summary(manifest, ctx.manifest_sha256, {})
+    outcomes = {}
+    for item in manifest["A6"]:
+        control = manifest["items"][item]["control"]
+        body = base64.b64decode(control["body_b64"], validate=True)
+        outcomes[item] = {}
+        for arm in ("control-1", "control-2"):
+            outcomes[item][arm] = await execute_role(
+                ctx, pacer, item=item, arm=arm, role="author", body=body,
+                cap=manifest["C_A"], sealed_sha256=control["transformed_sha256"], max_tokens=control["max_tokens"])
+    return await asyncio.to_thread(stage_a_summary, manifest, ctx.manifest_sha256, outcomes)
+
+
+def stage_a(root: Path, lifetime: int | None) -> None:
+    config = _read_json(Path(root) / "run/stage-a.json")
+    asyncio.run(_stage_a_async(Path(root), lifetime or 1, config))
+
+
+async def _stage_a_async(root: Path, k: int, config: dict) -> None:
+    manifest, manifest_sha = read_seal(root, config["manifest_sha256"])
+    authority_check(root, manifest_sha)
+    if manifest["stage_a_reduced"]:
+        immutable_json(root / "result/stage-a.json", stage_a_summary(manifest, manifest_sha, {}))
+        return
+    interpreters = bind_replay_interpreters(root, config["rp_py"], initial=k == 1)
+    immutable_json(root / "run/interpreter-lifetimes" / f"{k}.json",
+                   {"lifetime": k, "interpreters_sha256": digest(interpreters)})
+    workers = replay_workers(root)
+    clients = replay_clients(workers)
+    monitor = CurrentProductionMonitor(Path(config["lane"]), Path(config["state"]), initial=k == 1)
+    guard = PreSendGuard(root, pids=lambda: [os.getpid(), *(proc.pid for proc in workers.processes.values())],
+                         cgroup=unit_cgroup(), monitor=monitor)
+    pacer = Pacer(guard)
+    monitor.idle = lambda: not pacer.work_inflight
+    guard.pre_start()
+    await asyncio.to_thread(pacer.wait)
+    done = asyncio.Event()
+    sampler = asyncio.create_task(periodic_samples(pacer, done))
+    try:
+        guard.pre_start()
+        with pacer.sampling_guard:
+            pacer.loading = True
+            pacer.work_inflight = True
+        async with workers.running():
+            try:
+                await start_lifetime(root, k, workers, workers.instance, guard)
+                with pacer.sampling_guard:
+                    pacer.loading = False
+                    pacer.work_inflight = False
+                await asyncio.to_thread(pacer.wait)
+                ctx = SendContext(root=root, workers=workers, client=clients, manifest_sha256=manifest_sha,
+                                  lifetime=k, current_instance=workers._require_instance, guard=guard)
+                result = await stage_a_execute(ctx, pacer, manifest)
+                await publish_stage_a_result(root, result, pacer, done, sampler)
+            finally:
+                done.set()
+                await sampler
+    finally:
+        with pacer.sampling_guard:
+            pacer.loading = False
+            pacer.work_inflight = False
+        done.set()
+        await sampler
+    if pacer.sample_error is not None:
+        raise pacer.sample_error
+
+
+async def publish_stage_a_result(root: Path, result: dict, pacer: Pacer, done: asyncio.Event,
+                                 sampler: asyncio.Task) -> None:
+    """Publish READY only after the resource sampler quiesces and the final guard agrees."""
+    done.set()
+    await sampler
+    if pacer.sample_error is not None:
+        raise pacer.sample_error
+    await asyncio.to_thread(pacer.wait)
+    immutable_json(root / "result/stage-a.json", result)
+
+
+STAGE_RUNNERS = {"m0": m0_stage, "seal": seal_stage, "stage-a": stage_a}
 
 
 PROBE_WORKER_PROMPT = "Once upon a time"
