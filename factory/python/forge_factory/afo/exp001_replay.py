@@ -1038,6 +1038,12 @@ def validate_seal(manifest: dict) -> None:
                 need(isinstance(entry, dict) and set(entry) == {"gpu_max_tokens", "reasoning_effort", "gpu_transformed_sha256"}
                      and type(entry["gpu_max_tokens"]) is int and isinstance(entry["gpu_transformed_sha256"], str)
                      and _HEX64.fullmatch(entry["gpu_transformed_sha256"]), "gpu_transform item " + order)
+    for label, record in manifest["gpu_transform"].items():
+        if "scoring_inputs_sha256" in record:
+            need(isinstance(record["scoring_inputs_sha256"], str) and _HEX64.fullmatch(record["scoring_inputs_sha256"])
+                 and isinstance(record.get("reasoning_policy"), dict), "scoring inputs " + label)
+        elif _STAGE_ACTIVE:
+            raise Refused("SCORING_INPUT_BINDING_MISSING", label)
     need(type(manifest["C_A"]) is int and manifest["C_A"] >= C_A_MIN and manifest["C_I"] == C_I, "caps")
     need(manifest["constants"] == SEAL_CONSTANTS, "constants")
     need(type(manifest["simulation_seed"]) is int, "simulation_seed")
@@ -1098,6 +1104,19 @@ def verify_sample_provenance(root: Path, manifest: dict) -> None:
         if expected != manifest["population"] or population_digest != manifest["population_digest"]:
             raise Refused("SAMPLE_SEAL_CHANGED", "M0 census uniformity")
         by_label = {order_label(order): order for order in registration["orders"]}
+        for label, gpu in manifest["gpu_transform"].items():
+            order = by_label[label]
+            scoring_sha = gpu.get("scoring_inputs_sha256")
+            if scoring_sha is not None:
+                if scoring_sha != records[order].get("scoring_inputs_sha256"):
+                    raise Refused("SCORING_INPUT_BINDING_CHANGED", "M0")
+                scoring = read_scoring_inputs(root, order, scoring_sha)
+                if (scoring["source"]["revision"] != registration["revisions"][order]["rp"]
+                        or scoring["source"]["profile_sha256"] != gpu["profile_sha256"]
+                        or scoring["source"]["reasoning_policy"] != gpu["reasoning_policy"]):
+                    raise Refused("SCORING_INPUT_BINDING_CHANGED", "R7")
+            elif _STAGE_ACTIVE:
+                raise Refused("SCORING_INPUT_BINDING_MISSING", order)
         for sha, item in manifest["items"].items():
             order = by_label.get(manifest["m0"][sha]["order"])
             if registration["revisions"].get(order) != {"rp": item["Rp"], "rv": item["Rv"]}:
@@ -1139,11 +1158,11 @@ def read_seal(root: Path, expected_sha256: str | None = None) -> tuple[dict, str
     manifest = json.loads(raw)
     if canonical(manifest) != raw or manifest.get("schema") not in (SAMPLE_SCHEMA, RETROSPECTIVE_SAMPLE_SCHEMA):
         raise Refused("SAMPLE_SEAL_CHANGED", "bytes")
-    if manifest.get("schema") == RETROSPECTIVE_SAMPLE_SCHEMA:
-        validate_seal(manifest)
-    verify_sample_provenance(root, manifest)
     if _STAGE_ACTIVE and manifest.get("dry_run"):
         raise Refused("SAMPLE_SEAL_CHANGED", "dry run")
+    if manifest.get("schema") == RETROSPECTIVE_SAMPLE_SCHEMA or _STAGE_ACTIVE:
+        validate_seal(manifest)
+    verify_sample_provenance(root, manifest)
     return manifest, sealed
 
 
@@ -1481,9 +1500,25 @@ def _utc() -> str:
     return datetime.now(UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
 
+def unfinished_publication(path: Path) -> bool:
+    """A durable writer can be interrupted between linking the canonical file and removing its temporary name."""
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return False
+    if not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o400 or info.st_nlink != 2:
+        return False
+    for temporary in path.parent.glob(".publish-*"):
+        alias = temporary.lstat()
+        if stat.S_ISREG(alias.st_mode) and (alias.st_dev, alias.st_ino) == (info.st_dev, info.st_ino):
+            return True
+    return False
+
+
 @dataclass
 class Ledger:
     root: Path
+    published_only: bool = False  # terminal reporting may retain valid records alongside an unfinished publication
 
     def path(self, item, arm, role, n, state) -> Path:
         return self.root / "ledger" / item / arm / f"{role}-{n}.{state}.json"
@@ -1513,6 +1548,8 @@ class Ledger:
             return out
         for path in sorted(folder.iterdir()):
             if path.name.startswith(".publish-"):
+                if self.published_only:
+                    continue
                 raise Refused("LEDGER_INCOMPLETE", path.name)
             match = re.fullmatch(rf"{role}-(\d+|auth-\d+)\.({'|'.join(LEDGER_STATES)})\.json", path.name)
             if match:
@@ -1521,6 +1558,9 @@ class Ledger:
                 key = f"auth-{number}" if sequence.startswith("auth-") else number
                 if number < 1 or sequence != str(key) or match[2] in out.get(key, {}):
                     raise Refused("LEDGER_INVALID", "noncanonical attempt filename")
+                if self.published_only and (unfinished_publication(path) or (match[2] == "QUIESCENT" and
+                        unfinished_publication(self.root / "replies" / item / arm / f"{role}-{key}.txt"))):
+                    continue
                 out.setdefault(key, {})[match[2]] = path
             elif path.name.startswith(role + "-"):
                 raise Refused("LEDGER_INVALID", "unknown attempt filename")
@@ -1619,7 +1659,7 @@ def next_send(ledger: Ledger, item, arm, role, lifetime) -> dict:
     return {"action": "SEND", "n": (last or 0) + 1, "retry_of": last}
 
 
-def role_row(n, files: dict[str, Path]) -> dict:
+def role_row(n, files: dict[str, Path], *, allow_pending: bool = False) -> dict:
     """One `_role_totals` row (section 4 mapping)."""
     load = {state: json.loads(path.read_bytes()) for state, path in files.items()}
     reserved = load.get("RESERVED")
@@ -1637,6 +1677,10 @@ def role_row(n, files: dict[str, Path]) -> dict:
         row.update(effect="SENT_UNKNOWN", charged_tokens=load["UNKNOWN"]["charge"])
     elif "REFUSED" in load:
         row.update(effect="NOT_SENT", refusal_code=load["REFUSED"]["refusal_code"])
+    elif allow_pending and "SENT" in load:
+        row.update(effect="SENT_UNKNOWN", charged_tokens=reserved["reserved_tokens"])
+    elif allow_pending and reserved:
+        row.update(effect="NOT_SENT")
     else:
         raise Refused("LEDGER_INCOMPLETE", f"no terminal state for {n}")
     return row
@@ -2377,6 +2421,7 @@ from pathlib import Path
 job = json.loads(sys.stdin.read())
 clone = Path(job["clone"]).resolve(strict=True)
 protected = [str(Path(p).resolve()) for p in job["protected"]]
+denied_reads = [str(Path(p).resolve()) for p in job.get("denied_reads", [])]
 writable = [str(Path(p).resolve()) for p in job["writable"]]
 
 
@@ -2385,7 +2430,8 @@ GIT_CHECKS = (["git", "rev-parse", "HEAD"], ["git", "status", "--porcelain", "--
 
 
 def _inside(target):
-    return any(target == w or target.startswith(w + os.sep) for w in writable)
+    return (any(target == w or target.startswith(w + os.sep) for w in writable)
+            and not any(target == w or target.startswith(w + os.sep) for w in protected))
 
 
 # audit event -> argument positions of the changed paths and of any dir_fd (sys audit events table)
@@ -2431,6 +2477,10 @@ def _guard(event, args):
         flags = args[2] if len(args) > 2 else 0
         writing = (isinstance(mode, str) and any(c in mode for c in "wax+")) or (
             isinstance(flags, int) and flags & (os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND))
+        if not writing and denied_reads:
+            target = os.path.realpath(os.fsdecode(args[0]))
+            if any(target == w or target.startswith(w + os.sep) for w in denied_reads):
+                raise PermissionError("EXP001_HARNESS_LIVE_READ_REFUSED")
         if writing:
             # review R1: the `open` event carries no dir_fd, so a relative path could name any directory
             if not os.path.isabs(os.fsdecode(args[0])):
@@ -2490,7 +2540,7 @@ def rebuild_author(job):
     from forge_factory.lrtx.swe3_order import load_order
 
     order = load_order(Path(job["order_dir"]))
-    arch = Path(order["architecture"])
+    arch = Path(job.get("architecture", order["architecture"]))
     upstream = accepted_architecture(arch)
     swe1 = arch.parent.parent / upstream["source"]["order"] / "workspace"
     bundle = open_sources(arch, swe1)
@@ -2532,19 +2582,30 @@ def rebuild_author(job):
         if job.get("finish_reason") == "length":
             errors.append("OUTPUT_TRUNCATED_AT_RESERVE")
         if not errors:
-            errors = list(seen["verify"](doc))
+            try:
+                errors = list(seen["verify"](doc))
+            except (KeyError, TypeError, ValueError, AttributeError) as exc:
+                errors = ["SWE3_AUTHOR_VERIFY_RAISED:" + type(exc).__name__]
         out["g"] = "REVISE" if errors else "VALID"
         out["issues"] = [e.partition(":")[0] for e in errors[:8]]
-        rows, rendered = (doc or {}).get("items") or [], []
+        rows = doc.get("items", []) if isinstance(doc, dict) else []
+        rows = rows if isinstance(rows, list) else []
+        rendered, raw_rendered = [], []
         mat = swe3_design.operation_sources(bundle, job["op"])
         for row in rows:
+            if not isinstance(row, dict):
+                continue
             try:
-                rendered.append(swe3_design.spec_item(job["op"], row, mat.get("code")))
-            except ValueError as exc:
-                if str(exc).startswith("SWE3_USPEC_AUTHORITY_DIGEST_UNRESOLVED:"):
+                value = swe3_design.spec_item(job["op"], row, mat.get("code"))
+                if isinstance(value, dict):
+                    rendered.append(value)
+                    raw_rendered.append({"raw": row, "rendered": value})
+            except (ValueError, KeyError, TypeError) as exc:
+                if isinstance(exc, ValueError) and str(exc).startswith("SWE3_USPEC_AUTHORITY_DIGEST_UNRESOLVED:"):
                     rendered.append(None)
         out["render_rate"] = (len(rendered) / len(rows)) if rows else 0.0
         out["rendered"] = [row for row in rendered if row is not None]
+        out["raw_rendered"] = raw_rendered
         _tracked_only()  # B5: scoring (verify, spec_item) may import modules too
     return out
 
@@ -2556,13 +2617,65 @@ def _load_order(job):
     from forge_factory.lrtx.swe3_sources import open_sources
 
     order = load_order(Path(job["order_dir"]))
-    arch = Path(order["architecture"])
+    arch = Path(job.get("architecture", order["architecture"]))
     upstream = accepted_architecture(arch)
     bundle = open_sources(arch, arch.parent.parent / upstream["source"]["order"] / "workspace")
     assert swe3_module.binding(bundle) == order["module_rules_sha256"], "MODULE_RULES_CHANGED"
     profile = review_profile()
     assert profile["sha256"] == order["criteria_sha256"], "CRITERIA_CHANGED"
     return order, bundle, profile
+
+
+def source_inventory(job):
+    from forge_factory.common import sha256_file
+    from forge_factory.lrtx import swe2_acceptance as swe2
+    from forge_factory.lrtx.swe2_aligned import input_file
+    from forge_factory.lrtx import profile as profiles
+
+    order, bundle, _ = _load_order(job)
+    order_dir = Path(job["order_dir"])
+    workorders = order_dir.parent.parent.resolve(strict=True)
+    architecture, source = bundle["architecture"], bundle["source"]
+    files = {}
+
+    def add(logical, physical=None, expected=None):
+        logical = Path(logical)
+        physical = Path(physical or logical)
+        relative = logical.relative_to(workorders).as_posix()
+        assert not physical.is_symlink() and physical.is_file() and physical.resolve().is_relative_to(workorders)
+        actual = sha256_file(physical)
+        assert expected is None or actual == expected, "SCORING_SOURCE_CHANGED"
+        row = {"source": str(physical), "sha256": actual}
+        assert relative not in files or files[relative] == row, "SCORING_SOURCE_CONFLICT"
+        files[relative] = row
+
+    add(order_dir / "order.json")
+    for name in (swe2.RECORD, swe2.FINAL, "review-checkpoint.json"):
+        add(architecture / name)
+    optional = architecture / "handoff-settings.json"
+    if optional.is_file():
+        add(optional)
+    for path in sorted(architecture.glob("inspection-[0-9]*.json")):
+        add(path)
+    baseline = architecture / "baselines" / bundle["handoff"]["baseline"]
+    receipt = json.loads((baseline / "baseline.json").read_bytes())
+    add(baseline / "baseline.json")
+    for relative, expected in receipt["files"].items():
+        add(baseline / relative, expected=expected)
+    for relative, expected in bundle["files"].items():
+        add(source / relative, input_file(source, relative), expected)
+    delivery = source.parent / "delivered"
+    add(delivery / "intake.json")
+    for row in bundle["delivery"]["files"]:
+        add(delivery / "files" / row["path"], expected=row["sha256"])
+    selected = profiles.load(order["profile"])
+    assert selected["_sha256"] == order["profile_sha256"], "PROFILE_CHANGED"
+    _tracked_only()
+    return {"order": order["work_order"], "order_dir": str(order_dir.relative_to(workorders)),
+            "architecture": str(architecture.relative_to(workorders)), "files": files,
+            "profile": order["profile"], "profile_sha256": order["profile_sha256"],
+            "guided": order.get("acceptance_evidence_version") == 1,
+            "reasoning_policy": selected["gateway"]["reasoning"]}
 
 
 def rebuild_inspector(job):
@@ -2649,7 +2762,7 @@ def gpu_transform(job):
 
 
 print(json.dumps({"rebuild_author": rebuild_author, "rebuild_inspector": rebuild_inspector,
-                  "gpu_transform": gpu_transform}[job["kind"]](job)))
+                  "gpu_transform": gpu_transform, "source_inventory": source_inventory}[job["kind"]](job)))
 '''
 
 
@@ -3289,7 +3402,7 @@ def m0_item(row: dict, capture: dict, note: dict, *, harness, job: dict, rv=None
         if not h9_shape_matches(item, out["rendered"], job.get("unit"), row["op"]):
             return done("INSPECTION_UNREBUILDABLE", reason="H9_SHAPE")
     try:
-        rebuilt_i = harness("rp", {**job, "kind": "rebuild_inspector", "spec": spec, "item": item, "guided": True})
+        rebuilt_i = harness("rp", {**job, "kind": "rebuild_inspector", "spec": spec, "item": item, "guided": job.get("guided", True)})
     except Refused as exc:
         return done("INSPECTION_UNREBUILDABLE", reason=exc.detail or exc.code)
     with work():
@@ -3309,6 +3422,141 @@ def m0_item(row: dict, capture: dict, note: dict, *, harness, job: dict, rv=None
             raise Refused("SEAL_TOKENIZATION_INVALID")
         out["answer_only_tokens"] = count
     return done("ELIGIBLE")
+
+
+SCORER_SCHEMA = "forge-c/exp001-scoring-inputs/1"
+SCORER_FILE_LIMIT = 64 * 1024 * 1024
+SCORER_TOTAL_LIMIT = 512 * 1024 * 1024
+
+
+def scorer_path(base: Path, relative: str) -> Path:
+    path = Path(relative)
+    if path.is_absolute() or not path.parts or ".." in path.parts or str(path) != relative:
+        raise Refused("SCORING_INPUT_PATH_INVALID")
+    result = base / path
+    if not result.resolve().is_relative_to(base.resolve()) or any(
+            part.is_symlink() for part in (result, *result.parents) if part == base or base in part.parents):
+        raise Refused("SCORING_INPUT_PATH_INVALID")
+    return result
+
+
+def snapshot_scoring_sources(root: Path, order: str, revision: str, state: Path, inventory) -> dict:
+    """Freeze the Rp-verified order, accepted architecture and SWE.1 source closure before scoring."""
+    base = root / "scoring-inputs" / order
+    inventory_path = base / "inventory.json"
+    if inventory_path.is_file():
+        record = immutable_record(inventory_path, SCORER_FILE_LIMIT)
+        if record.get("order") != order or record.get("revision") != revision:
+            raise Refused("SCORING_INPUT_BINDING_CHANGED")
+    else:
+        supplied = inventory()
+        if supplied.get("order") != order:
+            raise Refused("SCORING_INPUT_BINDING_CHANGED")
+        record = {**supplied, "schema": SCORER_SCHEMA, "revision": revision}
+        immutable_json(inventory_path, record)
+    files = record["files"]
+    if (record.get("schema") != SCORER_SCHEMA or str(record.get("order_dir")) != f"{order}/detailed-design"
+            or not isinstance(files, dict) or not files or len(files) > 4096
+            or any(not isinstance(row, dict) or set(row) != {"source", "sha256"}
+                   or not isinstance(row["sha256"], str) or not _HEX64.fullmatch(row["sha256"]) for row in files.values())):
+        raise Refused("SCORING_INPUT_INVENTORY_INVALID")
+    total = 0
+    for relative, row in sorted(files.items()):
+        target = scorer_path(base / "workorders", relative)
+        source = Path(row["source"])
+        if not source.is_absolute() or not source.resolve().is_relative_to((state / "workorders").resolve()):
+            raise Refused("SCORING_INPUT_PATH_INVALID")
+        if target.is_file():
+            raw = _read_production(target, SCORER_FILE_LIMIT, immutable=True)
+        else:
+            raw = _read_production(source, SCORER_FILE_LIMIT)
+        total += len(raw)
+        if total > SCORER_TOTAL_LIMIT or hashlib.sha256(raw).hexdigest() != row["sha256"]:
+            raise Refused("SCORING_INPUT_BINDING_CHANGED", relative)
+        if not target.is_file():
+            immutable_bytes(target, raw)
+    source_record = {key: record[key] for key in ("schema", "order", "revision", "order_dir", "architecture",
+                                                  "profile", "profile_sha256", "guided", "reasoning_policy")}
+    source_record["files"] = {key: row["sha256"] for key, row in files.items()}
+    immutable_json(base / "source.json", source_record)
+    return source_record
+
+
+def bind_scoring_inputs(root: Path, order: str, source: dict, stub: dict, designs: dict, checkpoints: dict | None = None) -> str:
+    base = root / "scoring-inputs" / order
+    if not designs:
+        raise Refused("SCORING_INPUT_DESIGN_MISSING")
+    files = {}
+    for path, sha in stub["stub"].items():
+        relative = Path(path).relative_to(root).as_posix()
+        files[relative] = sha
+    for operation, path in designs.items():
+        relative = Path(path).relative_to(root).as_posix()
+        files[relative] = hashlib.sha256(_read_production(scorer_path(root, relative), SCORER_FILE_LIMIT,
+                                                         immutable=True)).hexdigest()
+    checkpoints = checkpoints or {}
+    for checkpoint in checkpoints.values():
+        files[checkpoint["copy"]] = checkpoint["sha256"]
+    binding = {"schema": SCORER_SCHEMA, "order": order, "source_sha256": digest(source), "checkpoints": checkpoints,
+               "stub_sha256": digest(stub), "inventory_sha256": digest(immutable_record(base / "inventory.json", SCORER_FILE_LIMIT)),
+               "files": files,
+               "designs": {operation: Path(path).relative_to(root).as_posix() for operation, path in designs.items()}}
+    sha = immutable_json(base / "binding.json", binding)
+    read_scoring_inputs(root, order, sha)
+    return sha
+
+
+def read_scoring_inputs(root: Path, order: str, expected: str) -> dict:
+    base = root / "scoring-inputs" / order
+    binding = immutable_record(base / "binding.json", SCORER_FILE_LIMIT)
+    source = immutable_record(base / "source.json", SCORER_FILE_LIMIT)
+    inventory = immutable_record(base / "inventory.json", SCORER_FILE_LIMIT)
+    stub = immutable_record(root / "rp-ws" / f"{order}.stub.json", MAX_RECORD)
+    if (binding.get("schema") != SCORER_SCHEMA or binding.get("order") != order or digest(binding) != expected
+            or source.get("schema") != SCORER_SCHEMA or source.get("order") != order
+            or source.get("order_dir") != f"{order}/detailed-design" or digest(source) != binding.get("source_sha256")
+            or stub.get("order") != order or digest(stub) != binding.get("stub_sha256")
+            or digest(inventory) != binding.get("inventory_sha256")
+            or {key: value for key, value in inventory.items() if key != "files"} != {key: value for key, value in source.items() if key != "files"}
+            or {key: row["sha256"] for key, row in inventory["files"].items()} != source["files"]):
+        raise Refused("SCORING_INPUT_BINDING_CHANGED")
+    mirror = base / "workorders"
+    observed = {path.relative_to(mirror).as_posix() for path in mirror.rglob("*") if not path.is_dir() or path.is_symlink()}
+    if observed != set(source["files"]):
+        raise Refused("SCORING_INPUT_BINDING_CHANGED", "mirror inventory")
+    # Native loaders can discover optional files; the absence of a file is part of the frozen input.
+    for folder in (root / "rp-ws" / order, root / "rp-state/lrtx/capabilities", root / "m0/inputs" / order):
+        expected_files = {name for name in binding["files"] if (root / name).is_relative_to(folder)}
+        observed_files = {path.relative_to(root).as_posix() for path in folder.rglob("*") if not path.is_dir() or path.is_symlink()}
+        if folder.is_symlink() or observed_files != expected_files:
+            raise Refused("SCORING_INPUT_BINDING_CHANGED", "auxiliary inventory")
+    total = 0
+    for folder, files in ((mirror, source["files"]), (root, binding["files"])):
+        for relative, sha in files.items():
+            path = scorer_path(folder, relative)
+            raw = _read_production(path, SCORER_FILE_LIMIT, immutable=True)
+            total += len(raw)
+            if total > SCORER_TOTAL_LIMIT or hashlib.sha256(raw).hexdigest() != sha:
+                raise Refused("SCORING_INPUT_BINDING_CHANGED", relative)
+    for path, sha in stub["stub"].items():
+        if binding["files"].get(Path(path).relative_to(root).as_posix()) != sha:
+            raise Refused("SCORING_INPUT_BINDING_CHANGED", "stub")
+    if not binding["designs"] or not set(binding["designs"].values()) <= binding["files"].keys():
+        raise Refused("SCORING_INPUT_BINDING_CHANGED", "design inventory")
+    checkpoints = binding["checkpoints"]
+    if _STAGE_ACTIVE and set(checkpoints) != set(binding["designs"]):
+        raise Refused("SCORING_INPUT_BINDING_CHANGED", "checkpoint inventory")
+    for operation, record in checkpoints.items():
+        copy = record["copy"]
+        if (binding["files"].get(copy) != record["sha256"] or not Path(record["source"]).is_absolute()
+                or not record["source"].endswith(f"/{order}/detailed-design/stages/{Path(copy).name}")):
+            raise Refused("SCORING_INPUT_BINDING_CHANGED", "checkpoint provenance")
+        native = json.loads(_read_production(scorer_path(root, copy), SCORER_FILE_LIMIT, immutable=True))
+        projected = json.loads(_read_production(scorer_path(root, binding["designs"][operation]), SCORER_FILE_LIMIT, immutable=True))
+        if native["evidence"][operation] != projected:
+            raise Refused("SCORING_INPUT_BINDING_CHANGED", "checkpoint projection")
+    return {"source": source, "binding": binding, "order_dir": scorer_path(base / "workorders", source["order_dir"]),
+            "architecture": scorer_path(base / "workorders", source["architecture"])}
 
 
 def run_m0(root: Path, order: str, *, lane: Path, state: Path, rp_py: str, variant_repo: Path | None = None,
@@ -3379,8 +3627,21 @@ def run_m0(root: Path, order: str, *, lane: Path, state: Path, rp_py: str, varia
                                check=True, timeout=600)
                 subprocess.run(["git", "checkout", "-q", "--detach", revision], cwd=target, env=git, check=True, timeout=600)
             clones[key] = (target, revision)
-        workspace_stub(root, order, Path(state) / "workorders" / order / "workspace", Path(state) / "lrtx/capabilities")
+        stub = workspace_stub(root, order, Path(state) / "workorders" / order / "workspace", Path(state) / "lrtx/capabilities")
+        source = None
+        original_order_dir = order_dir
+        if _STAGE_ACTIVE:
+            def inventory():
+                clone, revision = clones["rp"]
+                return run_harness(rp_py, clone, revision, {"kind": "source_inventory", "order_dir": str(original_order_dir)},
+                                   pycache=root / "pycache" / ("inventory-" + order), state=root / "rp-state",
+                                   protected=[str(lane), str(state)], writable=[str(root)], interpreter_root=root)
+            source = snapshot_scoring_sources(root, order, chain["revision"], Path(state), inventory)
+            mirror = root / "scoring-inputs" / order / "workorders"
+            order_dir = scorer_path(mirror, source["order_dir"])
+            architecture = scorer_path(mirror, source["architecture"])
         order_record = _read_json(order_dir / "order.json")
+        designs, checkpoints = {}, {}
         by_capture = dict(captures)
         targets = h9_targets(captures, t0, expected_order=order if registration is not None else None)
         count = [0]
@@ -3390,8 +3651,9 @@ def run_m0(root: Path, order: str, *, lane: Path, state: Path, rp_py: str, varia
         job = {**job, "run": f"{job['run']}/h{count[0]}"}  # one fresh run folder per harness call
         clone, revision = clones[key]
         with work():
-            return (harness or run_harness)(rp_py, clone, revision, job, pycache=root / f"pycache/m0-{count[0]}",
-                                            state=root / "rp-state", protected=[str(lane), str(state)],
+            return (harness or run_harness)(rp_py, clone, revision, job, pycache=root / f"pycache/m0-{order_label(order)}-{count[0]}",
+                                            state=root / "rp-state", protected=[str(lane), str(state), str(root / "scoring-inputs"), str(root / "m0/inputs"),
+                                                       *(stub or {}).get("stub", {}).keys()],
                                             writable=[str(root)], interpreter_root=root if _STAGE_ACTIVE else None)
 
     first = True
@@ -3408,11 +3670,29 @@ def run_m0(root: Path, order: str, *, lane: Path, state: Path, rp_py: str, varia
             capture = json.loads(by_capture[row["file"]])
             note, = linked_notes(capture, notes[capture["task"]])
             unit = next(u for u in order_record["units"] if any(r["operation"] == row["op"] for r in u["operations"]))
-            contracts = _read_json(order_dir / "stages" / f"unit-{unit['id']}-contracts.json", 64 * 1024 * 1024)
+            checkpoint_path = original_order_dir / "stages" / f"unit-{unit['id']}-contracts.json"
+            if _STAGE_ACTIVE:
+                copy = root / "m0/inputs" / order / checkpoint_path.name
+                raw = _read_production(copy if copy.is_file() else checkpoint_path, SCORER_FILE_LIMIT, immutable=copy.is_file())
+                sha = immutable_bytes(copy, raw)
+                contracts = json.loads(raw)
+                checkpoints[row["op"]] = {"source": str(checkpoint_path), "copy": copy.relative_to(root).as_posix(), "sha256": sha}
+            else:
+                contracts = _read_json(checkpoint_path, SCORER_FILE_LIMIT)
+            if _STAGE_ACTIVE:
+                from ..lrtx.swe2_acceptance import identity as native_identity
+                if (contracts.get("order") != order_record["order_sha256"] or contracts.get("scope") != unit["id"]
+                        or contracts.get("step") != "contracts" or contracts.get("sha256") != native_identity(
+                            {key: value for key, value in contracts.items() if key != "sha256"})):
+                    raise Refused("SCORING_INPUT_DESIGN_CHANGED", unit["id"])
             design_file = root / "m0/inputs" / order / f"design-{row['op']}.json"
             immutable_json(design_file, contracts["evidence"][row["op"]])
+            designs[row["op"]] = design_file
             job = {"order_dir": str(order_dir), "design_receipt": str(design_file), "unit": unit, "op": row["op"],
-                   "workspace": str(root / "rp-ws" / order), "run": str(root / "rp-runs/m0" / row["capture_sha256"][:16])}
+                   "workspace": str(root / "rp-ws" / order), "run": str(root / "rp-runs/m0" / row["capture_sha256"][:16]),
+                   "guided": order_record.get("acceptance_evidence_version") == 1}
+            if source is not None:
+                job.update(architecture=str(architecture), denied_reads=[str(lane), str(state)])
         item = m0_item(row, capture, note, harness=run, job=job, rv="rv" if "rv" in clones else None,
                        targets=targets.get(row["op"], ()), fit=fit, answer_tokens=answer_tokens, work=work)
         with work():
@@ -3433,6 +3713,8 @@ def run_m0(root: Path, order: str, *, lane: Path, state: Path, rp_py: str, varia
         for row in rows:
             record["codes"][row["code"]] = record["codes"].get(row["code"], 0) + 1
         record["population"] = [{key: row[key] for key in ("capture_sha256", "file", "code")} for row in rows]
+        if source is not None and designs:
+            record["scoring_inputs_sha256"] = bind_scoring_inputs(root, order, source, stub, designs, checkpoints)
         immutable_json(root / "m0" / f"{order}.json", record)
         return record
 
@@ -3968,11 +4250,17 @@ def gpu_records(root: Path, *, rp_py: str, lane: Path, state: Path, work):
         with work():
             record = _read_json(Path(root) / "m0" / f"{order}.json")
             revision = record["chain"]["revision"]
-            job = {"kind": "gpu_transform", "order_dir": str(Path(state) / "workorders" / order / "detailed-design"),
-                   "bodies": bodies}
-            return run_harness(rp_py, Path(root) / "rp" / revision[:12], revision, job,
+            scoring_sha = record.get("scoring_inputs_sha256")
+            if not scoring_sha:
+                raise Refused("SCORING_INPUT_BINDING_MISSING", order)
+            scoring = read_scoring_inputs(root, order, scoring_sha)
+            job = {"kind": "gpu_transform", "order_dir": str(scoring["order_dir"]), "bodies": bodies,
+                   "denied_reads": [str(lane), str(state)]}
+            transformed = run_harness(rp_py, Path(root) / "rp" / revision[:12], revision, job,
                                pycache=Path(root) / "pycache" / ("gpu-" + order), state=Path(root) / "rp-state",
-                               protected=[str(lane), str(state)], writable=[str(root)], interpreter_root=root)
+                               protected=[str(lane), str(state), str(root / "scoring-inputs")], writable=[str(root)], interpreter_root=root)
+            return {**transformed, "scoring_inputs_sha256": scoring_sha,
+                    "reasoning_policy": scoring["source"]["reasoning_policy"]}
     return run
 
 
@@ -4255,6 +4543,8 @@ async def execute_role(ctx: SendContext, pacer: Pacer, *, item: str, arm: str, r
                        max_tokens: int | None = None) -> dict:
     """Run the bounded original retry policy, preserving prior replies and all attempts on resume."""
     ledger = Ledger(ctx.root)
+    if json.loads(body).get("model") != ctx.workers.models[role]:
+        raise Refused("REPLAY_ROLE_MODEL_MISMATCH")
     bindings = dict(body=body, cap=cap, sealed_sha256=sealed_sha256, max_tokens=max_tokens, current_lifetime=ctx.lifetime)
     checked_role_attempts(ledger, item, arm, role, allow_pending=True, **bindings)
     resume(ledger, item, arm, role, ctx.lifetime)
@@ -4308,6 +4598,8 @@ def stage_a(root: Path, lifetime: int | None) -> None:
 
 
 async def _stage_a_async(root: Path, k: int, config: dict) -> None:
+    if _STAGE_ACTIVE:
+        require_completed_stages(root, ("m0", "seal"))
     manifest, manifest_sha = read_seal(root, config["manifest_sha256"])
     authority_check(root, manifest_sha)
     if manifest["stage_a_reduced"]:
@@ -4367,7 +4659,774 @@ async def publish_stage_a_result(root: Path, result: dict, pacer: Pacer, done: a
     immutable_json(root / "result/stage-a.json", result)
 
 
-STAGE_RUNNERS = {"m0": m0_stage, "seal": seal_stage, "stage-a": stage_a}
+# Stage B and result (EXP-D29-R5/R6). The existing sender, ledger, scorer and Pacer remain authoritative.
+
+
+def terminal_role(root: Path, item: str, arm: str, role: str, *, body: bytes | None = None,
+                  cap: int | None = None, sealed_sha256: str | None = None, max_tokens: int | None = None,
+                  published_only: bool = False) -> dict:
+    ledger = Ledger(root, published_only=published_only)
+    rows = checked_role_attempts(ledger, item, arm, role, body=body, cap=cap,
+                                sealed_sha256=sealed_sha256, max_tokens=max_tokens)
+    if any(isinstance(n, str) for n in rows):
+        raise Refused("LEDGER_INCOMPLETE", "authority refusal")
+    lifetime = max((value["lifetime"] for states in rows.values() for value in states.values()), default=0) + 1
+    action = next_send(ledger, item, arm, role, lifetime)
+    if action["action"] == "DONE":
+        return completed_role(rows)
+    if action["action"] in ("UNSCORED", "NOT_ACCEPTED", "RECONSTRUCTION_FAILED"):
+        return {"state": action["action"], "code": action["code"]}
+    raise Refused("LEDGER_INCOMPLETE", f"{item}:{arm}:{role}")
+
+
+def author_body(item: dict, arm: str) -> bytes:
+    import base64
+    return base64.b64decode(item[arm]["body_b64"], validate=True)
+
+
+def author_bindings(manifest: dict, item: str, arm: str) -> dict:
+    entry = manifest["items"][item]
+    return {"body": author_body(entry, arm), "cap": manifest["C_A"],
+            "sealed_sha256": entry[arm]["transformed_sha256"], "max_tokens": entry[arm]["max_tokens"]}
+
+
+def verify_stage_a_selection(root: Path, manifest: dict, manifest_sha: str) -> dict:
+    """Recompute the selected cohort from completed A/A ledger outcomes, not a mutable selection flag."""
+    stage_a = immutable_record(root / "result/stage-a.json", MAX_CAPTURE)
+    outcomes = {}
+    if not manifest["stage_a_reduced"]:
+        for item in manifest["A6"]:
+            outcomes[item] = {arm: terminal_role(root, item, arm, "author", **author_bindings(manifest, item, "control"))
+                              for arm in ("control-1", "control-2")}
+    expected = stage_a_summary(manifest, manifest_sha, outcomes)
+    if stage_a != expected:
+        raise Refused("STAGE_A_RESULT_CHANGED")
+    return stage_a
+
+
+def reply_text(root: Path, item: str, arm: str, role: str, outcome: dict) -> str:
+    raw = _read_production(root / "replies" / item / arm / f"{role}-{outcome['n']}.txt", MAX_CAPTURE, immutable=True)
+    if hashlib.sha256(raw).hexdigest() != outcome["reply_sha256"]:
+        raise Refused("LEDGER_INVALID", "reply changed")
+    return raw.decode("utf-8")
+
+
+def select_inspector_item(seed: bytes, pairs: list[dict], unit: dict, operation: str) -> tuple[str, dict] | None:
+    """Rank original renderable rows, then send only the native rendered item to the Inspector."""
+    if not pairs:
+        return None
+    if any(not isinstance(row, dict) or set(row) != {"raw", "rendered"} or not isinstance(row["raw"], dict)
+           or not isinstance(row["rendered"], dict) for row in pairs):
+        raise Refused("SCORING_RENDERED_ROW_INVALID")
+    selected = min(pairs, key=lambda row: hashlib.sha256(seed + canonical(row["raw"])).hexdigest())
+    occurrence, = (row for row in unit["operations"] if row["operation"] == operation)
+    rendered = selected["rendered"]
+    item = {**rendered, "unit": unit["id"], "operation": operation, "scenario": occurrence["scenario"],
+            "relation": "SWR_REFINEMENT" if rendered["requirements"] else "ARCHITECTURE_REFINEMENT"}
+    return digest(selected["raw"]), item
+
+
+class ReplayScorer:
+    """Rp's existing G and I harness, using only the verified scoring mirror and frozen population."""
+
+    def __init__(self, root: Path, manifest: dict, config: dict, pacer: Pacer):
+        self.root, self.manifest, self.config, self.pacer = root, manifest, config, pacer
+        orders = manifest.get("historical_cutoffs") or read_frozen_manifest(root)["orders"]
+        self.orders = {order_label(order): order for order in orders}
+        self.inputs = {}
+        for label, record in manifest["gpu_transform"].items():
+            if label not in self.orders:
+                raise Refused("SCORING_INPUT_BINDING_CHANGED", "order")
+            order = self.orders[label]
+            self.inputs[order] = read_scoring_inputs(root, order, record["scoring_inputs_sha256"])
+
+    def job(self, item: str) -> tuple[dict, str]:
+        order = self.orders[self.manifest["m0"][item]["order"]]
+        capture = json.loads(frozen_object(self.root, item))
+        operation = capture["task"].removeprefix("propose-uspec-")
+        scoring = self.inputs[order]
+        native_order = json.loads(_read_production(scoring["order_dir"] / "order.json", SCORER_FILE_LIMIT, immutable=True))
+        unit, = [unit for unit in native_order["units"] if any(row["operation"] == operation for row in unit["operations"])]
+        return {"order_dir": str(scoring["order_dir"]), "architecture": str(scoring["architecture"]),
+                "design_receipt": str(scorer_path(self.root, scoring["binding"]["designs"][operation])),
+                "workspace": str(self.root / "rp-ws" / order), "unit": unit, "op": operation,
+                "guided": scoring["source"]["guided"], "denied_reads": [self.config["lane"], self.config["state"]]}, order
+
+    def run(self, item: str, job: dict, order: str) -> dict:
+        from tempfile import TemporaryDirectory
+        revision = self.manifest["items"][item]["Rp"]
+        record = self.manifest["gpu_transform"][order_label(order)]
+        self.inputs[order] = read_scoring_inputs(self.root, order, record["scoring_inputs_sha256"])
+        if self.inputs[order]["source"]["revision"] != revision:
+            raise Refused("SCORING_INPUT_BINDING_CHANGED", "Rp")
+        with self.pacer.work(), TemporaryDirectory(prefix="score-", dir=self.root / "rp-runs") as scratch:
+            folder = Path(scratch)
+            # The scorer can write only disposable harness state. The original packets, mirrors, clones and
+            # all verified inputs are outside this scope.
+            return run_harness(self.config["rp_py"], self.root / "rp" / revision[:12], revision,
+                               {**job, "run": str(folder / "run")}, pycache=folder / "pycache", state=self.root / "rp-state",
+                               protected=[self.config["lane"], self.config["state"], str(self.root / "scoring-inputs"),
+                                          str(self.root / "rp-ws"), str(self.root / "rp-state"), str(self.root / "m0/inputs")],
+                               writable=[str(folder)], interpreter_root=self.root)
+
+    def author(self, item: str, arm: str, outcome: dict) -> dict:
+        job, order = self.job(item)
+        scored = self.run(item, {**job, "kind": "rebuild_author", "reply_text": reply_text(self.root, item, arm, "author", outcome),
+                                 "finish_reason": outcome["finish_reason"]}, order)
+        if not r1_holds(scored, json.loads(frozen_object(self.root, item))):
+            raise Refused("RECONSTRUCTION_FAILED", "G input")
+        result = {"g": scored["g"], "g_issues": scored["issues"], "render_rate": scored["render_rate"]}
+        if scored["g"] == "VALID":
+            choice = select_inspector_item(bytes.fromhex(self.manifest["nonce"]), scored["raw_rendered"], job["unit"], job["op"])
+            if choice is not None:
+                result["row_sha256"], result["item"] = choice
+        return result
+
+    def inspector(self, item: str, rendered: dict, *, reply: str | None = None, finish_reason: str | None = None) -> dict:
+        job, order = self.job(item)
+        job.update(kind="rebuild_inspector", spec=self.manifest["items"][item]["h9"]["spec"], item=rendered)
+        if reply is not None:
+            job.update(reply_text=reply, finish_reason=finish_reason)
+        return self.run(item, job, order)
+
+
+def inspector_packet(root: Path, item: str, arm: str, built: dict, row_sha: str) -> tuple[dict, bytes, str]:
+    import base64
+    body = built["body"].encode()
+    record = {"schema": "forge-c/exp001-replay-inspector-packet/1", "item": item, "arm": arm,
+              "input_hash": built["input_hash"], "row_sha256": row_sha, "body_b64": base64.b64encode(body).decode(),
+              "body_sha256": hashlib.sha256(body).hexdigest()}
+    sha = immutable_json(root / "score-inputs" / item / arm / "inspector.json", record)
+    return record, body, sha
+
+
+def read_inspector_packet(root: Path, item: str, arm: str, expected: str | None = None) -> tuple[dict, bytes]:
+    import base64
+    record = immutable_record(root / "score-inputs" / item / arm / "inspector.json", MAX_CAPTURE)
+    try:
+        body = base64.b64decode(record["body_b64"], validate=True)
+    except (ValueError, KeyError) as exc:
+        raise Refused("SCORING_INSPECTOR_PACKET_CHANGED") from exc
+    if (set(record) != {"schema", "item", "arm", "input_hash", "row_sha256", "body_b64", "body_sha256"}
+            or not all(isinstance(record.get(key), str) and _HEX64.fullmatch(record[key]) for key in ("input_hash", "row_sha256", "body_sha256"))
+            or record.get("schema") != "forge-c/exp001-replay-inspector-packet/1" or record.get("item") != item
+            or record.get("arm") != arm or expected is not None and digest(record) != expected
+            or hashlib.sha256(body).hexdigest() != record.get("body_sha256")):
+        raise Refused("SCORING_INSPECTOR_PACKET_CHANGED")
+    return record, body
+
+
+async def score_arm(ctx: SendContext, pacer: Pacer, scorer: ReplayScorer, manifest: dict, item: str, arm: str,
+                    author: dict) -> dict:
+    out = {"author": author, "g": None, "g_issues": [], "render_rate": None, "i": None,
+           "inspector": None, "inspector_rows": [], "inspector_packet_sha256": None, "row_sha256": None,
+           "inspector_parse_ok": None, "inspector_verify_errors": []}
+    if author["state"] != "QUIESCENT":
+        return {**out, **combine("UNSCORED", None, author.get("code"))}
+    try:
+        scored = await asyncio.to_thread(scorer.author, item, arm, author)
+    except Refused as exc:
+        if exc.code not in ("RECONSTRUCTION_FAILED", "BUNDLE_UNREBUILDABLE"):
+            raise
+        return {**out, **combine("UNSCORED", None, "RECONSTRUCTION_FAILED")}
+    out.update({key: scored[key] for key in ("g", "g_issues", "render_rate")})
+    if out["g"] != "VALID":
+        return {**out, **combine(out["g"], None)}
+    if "item" not in scored:
+        return {**out, **combine("VALID", "FAIL", "NO_RENDERED_ROW")}
+    out["row_sha256"] = scored["row_sha256"]
+    try:
+        built = await asyncio.to_thread(scorer.inspector, item, scored["item"])
+        packet, body, packet_sha = inspector_packet(ctx.root, item, arm, built, scored["row_sha256"])
+        out["inspector_packet_sha256"] = packet_sha
+        inspector = await execute_role(ctx, pacer, item=item, arm=arm, role="inspector", body=body, cap=manifest["C_I"])
+        out["inspector"] = inspector
+        if inspector["state"] != "QUIESCENT":
+            verdict = "FAIL" if inspector["state"] == "NOT_ACCEPTED" else "UNSCORED"
+            out["i"] = verdict
+            return {**out, **combine("VALID", verdict, inspector.get("code"))}
+        replied = await asyncio.to_thread(scorer.inspector, item, scored["item"],
+                                           reply=reply_text(ctx.root, item, arm, "inspector", inspector),
+                                           finish_reason=inspector["finish_reason"])
+        if replied["input_hash"] != packet["input_hash"] or replied["body"].encode() != body:
+            raise Refused("RECONSTRUCTION_FAILED", "I input")
+        out["inspector_rows"] = replied["rows"]
+        out["inspector_parse_ok"] = replied["parse_ok"]
+        out["inspector_verify_errors"] = replied["verify_errors"]
+        out["i"], code = inspector_verdict(inspector["finish_reason"], replied["parse_ok"],
+                                           replied["verify_errors"], replied["rows"])
+        return {**out, **combine("VALID", out["i"], code)}
+    except Refused as exc:
+        if exc.code not in ("RECONSTRUCTION_FAILED", "BUNDLE_UNREBUILDABLE"):
+            raise
+        return {**out, **combine("UNSCORED", None, "RECONSTRUCTION_FAILED")}
+
+
+def stage_b_selection(manifest: dict, stage_a: dict) -> list[str]:
+    selected = stage_a.get("selected")
+    if stage_a.get("status") == "INCONCLUSIVE" and selected == []:
+        return []
+    if stage_a.get("status") not in ("READY", "STAGE_A_REDUCED") or selected not in (manifest["B24"], manifest["B32"]):
+        raise Refused("STAGE_B_SELECTION_INVALID")
+    if stage_a["status"] == "STAGE_A_REDUCED" and selected != manifest["B24"]:
+        raise Refused("STAGE_B_SELECTION_INVALID")
+    return list(selected)
+
+
+async def stage_b_execute(ctx: SendContext, pacer: Pacer, manifest: dict, stage_a: dict, scorer: ReplayScorer) -> dict:
+    """Each selected case gets both Authors, then eligible independent Inspector calls in the seeded order."""
+    if _STAGE_ACTIVE and not isinstance(scorer, ReplayScorer):
+        raise Refused("REPLAY_INJECTION_REFUSED", "scorer")
+    selected = stage_b_selection(manifest, stage_a)
+    results = {}
+    for item in selected:
+        first = manifest["items"][item]["arm_first"]
+        if first not in ("control", "variant"):
+            raise Refused("STAGE_B_SELECTION_INVALID", "arm order")
+        order = (first, "variant" if first == "control" else "control")
+        authors = {}
+        for arm in order:
+            authors[arm] = await execute_role(ctx, pacer, item=item, arm=arm, role="author", **author_bindings(manifest, item, arm))
+        results[item] = {}
+        for arm in order:
+            result = await score_arm(ctx, pacer, scorer, manifest, item, arm, authors[arm])
+            immutable_json(ctx.root / "scores" / item / f"{arm}.json", {"item": item, "arm": arm,
+                           "manifest_sha256": ctx.manifest_sha256, "score": result})
+            results[item][arm] = result
+    return {"schema": "forge-c/exp001-replay-stage-b/1", "status": "COMPLETE" if selected else "NOT_RUN",
+            "manifest_sha256": ctx.manifest_sha256, "stage_a_sha256": digest(stage_a), "selected": selected, "items": results}
+
+
+def stage_b(root: Path, lifetime: int | None) -> None:
+    config = _read_json(root / "run/stage-b.json")
+    asyncio.run(_stage_b_async(root, lifetime or 1, config))
+
+
+async def _stage_b_async(root: Path, k: int, config: dict) -> None:
+    if _STAGE_ACTIVE:
+        require_completed_stages(root, ("m0", "seal", "stage-a"))
+    manifest, manifest_sha = read_seal(root, config["manifest_sha256"])
+    stage_a = verify_stage_a_selection(root, manifest, manifest_sha)
+    selected = stage_b_selection(manifest, stage_a)
+    if not selected:
+        immutable_json(root / "result/stage-b.json", {"schema": "forge-c/exp001-replay-stage-b/1", "status": "NOT_RUN",
+                       "manifest_sha256": manifest_sha, "stage_a_sha256": digest(stage_a), "selected": [], "items": {}})
+        return
+    authority_check(root, manifest_sha)
+    interpreters = bind_replay_interpreters(root, config["rp_py"], initial=k == 1)
+    immutable_json(root / "run/interpreter-lifetimes" / f"{k}.json",
+                   {"lifetime": k, "interpreters_sha256": digest(interpreters)})
+    workers = replay_workers(root)
+    clients = replay_clients(workers)
+    monitor = CurrentProductionMonitor(Path(config["lane"]), Path(config["state"]), initial=k == 1)
+    guard = PreSendGuard(root, pids=lambda: [os.getpid(), *(proc.pid for proc in workers.processes.values())],
+                         cgroup=unit_cgroup(), monitor=monitor)
+    pacer = Pacer(guard)
+    monitor.idle = lambda: not pacer.work_inflight
+    guard.pre_start()
+    await asyncio.to_thread(pacer.wait)
+    scorer = ReplayScorer(root, manifest, config, pacer)
+    done = asyncio.Event()
+    sampler = asyncio.create_task(periodic_samples(pacer, done))
+    try:
+        guard.pre_start()
+        with pacer.sampling_guard:
+            pacer.loading = True
+            pacer.work_inflight = True
+        async with workers.running():
+            try:
+                await start_lifetime(root, k, workers, workers.instance, guard)
+                with pacer.sampling_guard:
+                    pacer.loading = False
+                    pacer.work_inflight = False
+                await asyncio.to_thread(pacer.wait)
+                ctx = SendContext(root=root, workers=workers, client=clients, manifest_sha256=manifest_sha,
+                                  lifetime=k, current_instance=workers._require_instance, guard=guard)
+                result = await stage_b_execute(ctx, pacer, manifest, stage_a, scorer)
+                done.set()
+                await sampler
+                if pacer.sample_error is not None:
+                    raise pacer.sample_error
+                await asyncio.to_thread(pacer.wait)
+                immutable_json(root / "result/stage-b.json", result)
+            finally:
+                done.set()
+                await sampler
+    finally:
+        with pacer.sampling_guard:
+            pacer.loading = False
+            pacer.work_inflight = False
+        done.set()
+        await sampler
+    if pacer.sample_error is not None:
+        raise pacer.sample_error
+
+
+def check_replay_census(root: Path, manifest: dict, selected: list[str]) -> None:
+    """Reject unexpected cases, arms, roles and leftover publications before accounting."""
+    expected = {}
+    if not manifest["stage_a_reduced"]:
+        expected.update({item: {"control-1": {"author"}, "control-2": {"author"}} for item in manifest["A6"]})
+    expected.update({item: {"control": {"author", "inspector"}, "variant": {"author", "inspector"}} for item in selected})
+    ledger = Ledger(root, published_only=True)
+    incomplete = False
+    expected_replies, possible_replies = set(), set()
+    directory = root / "ledger"
+    if directory.is_dir():
+        for entry in directory.iterdir():
+            if entry.name == "lifetimes" and entry.is_dir() and not entry.is_symlink():
+                for path in entry.iterdir():
+                    if path.name.startswith(".publish-"):
+                        incomplete = True
+                        continue
+                    if not re.fullmatch(r"[1-9]\d*\.json", path.name) or path.is_symlink() or not path.is_file():
+                        raise Refused("LEDGER_INVALID", "lifetime filename")
+                    if unfinished_publication(path):
+                        incomplete = True
+                        continue
+                    row = immutable_record(path)
+                    launch = immutable_record(root / "run/lifetimes" / path.name)
+                    if row.get("k") != int(path.stem) or {key: value for key, value in row.items() if key != "worker_receipts"} != launch:
+                        raise Refused("LEDGER_INVALID", "lifetime receipt")
+                continue
+            if entry.name not in expected or not entry.is_dir() or entry.is_symlink():
+                raise Refused("LEDGER_INVALID", "unexpected item")
+            for arm in entry.iterdir():
+                if arm.name not in expected[entry.name] or not arm.is_dir() or arm.is_symlink():
+                    raise Refused("LEDGER_INVALID", "unexpected arm")
+                allowed = expected[entry.name][arm.name]
+                for path in arm.iterdir():
+                    if path.name.startswith(".publish-"):
+                        incomplete = True
+                        continue
+                    if not any(path.name.startswith(role + "-") for role in allowed):
+                        raise Refused("LEDGER_INVALID", "unexpected role or record")
+                for role in allowed:
+                    for n, states in ledger.files(entry.name, arm.name, role).items():
+                        if "SENT" in states:
+                            possible_replies.add(f"{entry.name}/{arm.name}/{role}-{n}.txt")
+                        if "QUIESCENT" in states:
+                            expected_replies.add(f"{entry.name}/{arm.name}/{role}-{n}.txt")
+    replies = root / "replies"
+    observed = {path.relative_to(replies).as_posix() for path in replies.rglob("*") if path.is_file() or path.is_symlink()}
+    for name in observed - possible_replies:
+        parts = Path(name).parts
+        if len(parts) != 3 or parts[0] not in expected or parts[1] not in expected[parts[0]] or not parts[2].startswith(".publish-"):
+            raise Refused("LEDGER_INVALID", "unexpected reply")
+    if observed != expected_replies:
+        incomplete = True
+    legal_scores = {f"{item}/{arm}.json" for item in selected for arm in ("control", "variant")}
+    legal_packets = {f"{item}/{arm}/inspector.json" for item in selected for arm in ("control", "variant")}
+    for folder, legal in ((root / "scores", legal_scores), (root / "score-inputs", legal_packets)):
+        observed = {path.relative_to(folder).as_posix() for path in folder.rglob("*") if path.is_file() or path.is_symlink()}
+        extras = observed - legal
+        if any(Path(name).name.startswith(".publish-") for name in extras):
+            incomplete = True
+        if any(not Path(name).name.startswith(".publish-") for name in extras):
+            raise Refused("LEDGER_INVALID", "unexpected scoring artifact")
+    if incomplete:
+        raise Refused("LEDGER_INCOMPLETE", "unfinished publication or unlinked reply")
+
+
+def verify_arm_score(root: Path, manifest: dict, manifest_sha: str, item: str, arm: str) -> dict:
+    if unfinished_publication(root / "scores" / item / f"{arm}.json"):
+        raise Refused("LEDGER_INCOMPLETE", "score publication")
+    saved = immutable_record(root / "scores" / item / f"{arm}.json", MAX_CAPTURE)
+    if (saved.get("item"), saved.get("arm"), saved.get("manifest_sha256")) != (item, arm, manifest_sha):
+        raise Refused("STAGE_B_RESULT_CHANGED", "score scope")
+    score = saved["score"]
+    author = terminal_role(root, item, arm, "author", **author_bindings(manifest, item, arm))
+    if score.get("author") != author:
+        raise Refused("STAGE_B_RESULT_CHANGED", "author outcome")
+    inspector = None
+    if score.get("inspector_packet_sha256"):
+        packet, body = read_inspector_packet(root, item, arm, score["inspector_packet_sha256"])
+        if packet["row_sha256"] != score.get("row_sha256"):
+            raise Refused("STAGE_B_RESULT_CHANGED", "selected row")
+        inspector = terminal_role(root, item, arm, "inspector", body=body, cap=manifest["C_I"])
+        if score.get("inspector") != inspector:
+            raise Refused("STAGE_B_RESULT_CHANGED", "inspector outcome")
+    elif Ledger(root).files(item, arm, "inspector") or score.get("inspector") is not None:
+        raise Refused("STAGE_B_RESULT_CHANGED", "unbound inspector outcome")
+    if author["state"] != "QUIESCENT":
+        expected = combine("UNSCORED", None, author.get("code"))
+    elif score.get("code") == "RECONSTRUCTION_FAILED":
+        expected = combine("UNSCORED", None, "RECONSTRUCTION_FAILED")
+    elif score.get("g") == "REVISE":
+        expected = combine("REVISE", None)
+        if inspector is not None:
+            raise Refused("STAGE_B_RESULT_CHANGED", "inspected rejected G")
+    elif score.get("g") == "VALID" and inspector is None and score.get("code") == "NO_RENDERED_ROW":
+        expected = combine("VALID", "FAIL", "NO_RENDERED_ROW")
+    elif score.get("g") == "VALID" and inspector is not None:
+        if inspector["state"] == "QUIESCENT":
+            verdict, code = inspector_verdict(inspector["finish_reason"], score["inspector_parse_ok"],
+                                               score["inspector_verify_errors"], score["inspector_rows"])
+        else:
+            verdict, code = ("FAIL" if inspector["state"] == "NOT_ACCEPTED" else "UNSCORED"), inspector["code"]
+        if score.get("i") != verdict:
+            raise Refused("STAGE_B_RESULT_CHANGED", "inspector verdict")
+        expected = combine("VALID", verdict, code)
+    else:
+        raise Refused("STAGE_B_RESULT_CHANGED", "score incomplete")
+    if any(score.get(key) != value for key, value in expected.items()):
+        raise Refused("STAGE_B_RESULT_CHANGED", "acceptance")
+    return score
+
+
+def verify_stage_b_result(root: Path, manifest: dict, manifest_sha: str, stage_a: dict) -> dict:
+    stage_b = immutable_record(root / "result/stage-b.json", SCORER_FILE_LIMIT)
+    selected = stage_b_selection(manifest, stage_a)
+    if (stage_b.get("schema") != "forge-c/exp001-replay-stage-b/1" or stage_b.get("manifest_sha256") != manifest_sha
+            or stage_b.get("stage_a_sha256") != digest(stage_a) or stage_b.get("selected") != selected
+            or stage_b.get("status") != ("COMPLETE" if selected else "NOT_RUN")
+            or set(stage_b.get("items", {})) != set(selected)):
+        raise Refused("STAGE_B_RESULT_CHANGED", "selection")
+    for item in selected:
+        if set(stage_b["items"][item]) != {"control", "variant"}:
+            raise Refused("STAGE_B_RESULT_CHANGED", "arm inventory")
+        for arm in ("control", "variant"):
+            if verify_arm_score(root, manifest, manifest_sha, item, arm) != stage_b["items"][item][arm]:
+                raise Refused("STAGE_B_RESULT_CHANGED", "item score")
+    return stage_b
+
+
+def summarize_experiment(manifest: dict, stage_a: dict, selected: list[str], items: dict, *, ledger_complete: bool) -> dict:
+    """Compute all observed endpoints even when the registered decision stops early."""
+    if set(items) - set(selected):
+        raise Refused("RESULT_ACCOUNTING_INVALID", "unexpected sampled items")
+    pairs, token_ratios, time_ratios = [], [], []
+    reconstructed = unscored = 0
+    truncated_pairs = {"control_only": 0, "variant_only": 0, "both": 0}
+    truncation = {arm: {"author": 0, "inspector": 0, "author_replies": 0, "findings": 0} for arm in ("control", "variant")}
+    accepted = {"control": 0, "variant": 0}
+    for item in selected:
+        row = items.get(item, {})
+        if set(row) - {"control", "variant"}:
+            raise Refused("RESULT_ACCOUNTING_INVALID", "unexpected arm")
+        arms = [row.get(arm, {}) for arm in ("control", "variant")]
+        if any(arm.get("reconstruction_failed") is True for arm in arms):
+            reconstructed += 1
+        elif all(type(arm.get("accepted")) is bool for arm in arms):
+            pairs.append(tuple(arm["accepted"] for arm in arms))
+        else:
+            unscored += 1
+        authors = [arm.get("author", {}) for arm in arms]
+        truncated = tuple(a.get("state") == "QUIESCENT" and a.get("finish_reason") == "length" for a in authors)
+        if any(truncated):
+            truncated_pairs[{(True, False): "control_only", (False, True): "variant_only", (True, True): "both"}[truncated]] += 1
+        for name, arm, author in zip(("control", "variant"), arms, authors, strict=True):
+            if arm.get("accepted") is True:
+                accepted[name] += 1
+            if author.get("state") == "QUIESCENT":
+                truncation[name]["author_replies"] += 1
+                truncation[name]["author"] += author.get("finish_reason") == "length"
+                if type(author.get("output_tokens")) is not int or author["output_tokens"] < 0:
+                    ledger_complete = False
+            inspector = arm.get("inspector") or {}
+            if inspector.get("state") == "QUIESCENT":
+                truncation[name]["inspector"] += inspector.get("finish_reason") == "length"
+                if type(inspector.get("output_tokens")) is not int:
+                    ledger_complete = False
+            truncation[name]["findings"] += sum(row.get("status") == "FINDING" for row in arm.get("inspector_rows", [])
+                                                if isinstance(row, dict))
+        if all(a.get("state") == "QUIESCENT" and a.get("finish_reason") == "stop" for a in authors):
+            if all(type(a.get("output_tokens")) is int and a["output_tokens"] > 0 for a in authors):
+                token_ratios.append(math.log(authors[1]["output_tokens"] / authors[0]["output_tokens"]))
+            else:
+                ledger_complete = False
+            if all(type(a.get("total_ms")) in (int, float) and a["total_ms"] > 0 for a in authors):
+                time_ratios.append(math.log(authors[1]["total_ms"] / authors[0]["total_ms"]))
+    if len(pairs) + reconstructed + unscored != len(selected):
+        raise Refused("RESULT_ACCOUNTING_INVALID", "pair counts")
+    et = t_interval(token_ratios) if len(token_ratios) >= 2 else None
+    ew = t_interval(time_ratios) if len(time_ratios) >= 2 else None
+    a, b, c, d = (sum(pair == cell for pair in pairs) for cell in ((True, True), (True, False), (False, True), (False, False)))
+    control = truncation["control"]
+    control_truncation = control["author"] / control["author_replies"] if control["author_replies"] else 0.0
+    verdict = decide(sampled=len(selected), unscored=unscored, reconstruction_failed=reconstructed,
+                     control_truncation_a=stage_a.get("control_truncation") if stage_a.get("status") != "STAGE_A_REDUCED" else None,
+                     control_truncation_b=control_truncation, aa_interval=stage_a.get("aa_interval"), et=et,
+                     pairs=pairs, ledger_complete=ledger_complete)
+    return {**verdict, "sampled": len(selected), "scored_pairs": len(pairs), "unscored_pairs": unscored,
+            "reconstruction_failed_pairs": reconstructed, "ledger_complete": ledger_complete, "et": et,
+            "token_pairs": len(token_ratios), "ew": ew, "wall_pairs": len(time_ratios), "n_A": len(pairs),
+            "a": a, "b": b, "c": c, "d": d, "mcnemar_p": mcnemar(b, c) if pairs else None,
+            "newcombe": newcombe(a, b, c, d) if pairs else None, "truncation": truncation, "truncated_author_pairs": truncated_pairs,
+            "control_truncation_b": control_truncation, "accepted_by_arm": accepted}
+
+
+def replay_accounting(root: Path, manifest: dict, selected: list[str], *, census: list[dict] | None = None) -> dict:
+    """Use the existing native accounting projection after strict immutable evidence validation."""
+    from .native_experiment_accounting import _role_totals
+    totals = {}
+    groups = {arm: (manifest["A6"] if not manifest["stage_a_reduced"] else [], ("author",))
+              for arm in ("control-1", "control-2")}
+    groups.update({arm: (selected, ("author", "inspector")) for arm in ("control", "variant")})
+    ledger = Ledger(root, published_only=True)
+    for arm, (items, roles) in groups.items():
+        totals[arm] = {}
+        for role in roles:
+            request_rows, pending, known_ms, unknown_time, retries = [], 0, 0.0, 0, 0
+            for item in items:
+                if role == "author":
+                    bindings = author_bindings(manifest, item, "control" if arm in ("control-1", "control-2") else arm)
+                else:
+                    if not ledger.files(item, arm, role):
+                        continue
+                    _, body = read_inspector_packet(root, item, arm)
+                    bindings = {"body": body, "cap": manifest["C_I"]}
+                checked = checked_role_attempts(ledger, item, arm, role, allow_pending=True, **bindings)
+                for n, rows in checked.items():
+                    terminal = rows.get("QUIESCENT") or rows.get("UNKNOWN") or rows.get("REFUSED")
+                    if terminal is None:
+                        pending += 1
+                    projection = role_row(n, ledger.files(item, arm, role)[n], allow_pending=True)
+                    request_rows.append(projection)
+                    latest = terminal or rows.get("SENT") or rows["RESERVED"]
+                    retries += latest.get("retry_of") is not None
+                    elapsed = (terminal or {}).get("total_ms")
+                    if projection["effect"] != "NOT_SENT":
+                        if type(elapsed) in (int, float):
+                            known_ms += elapsed
+                        else:
+                            unknown_time += 1
+                    if census is not None:
+                        census.append({"item": item, "arm": arm, "role": role, "n": n, "retry_of": latest.get("retry_of"),
+                                       "lifetime": latest.get("lifetime"), "state": next(state for state in
+                                       ("QUIESCENT", "UNKNOWN", "REFUSED", "SENT", "RESERVED") if state in rows),
+                                       "elapsed_ms": elapsed, "finish_reason": latest.get("finish_reason"), **projection})
+            totals[arm][role] = {**_role_totals(request_rows), "pending_attempts": pending, "retries": retries,
+                                 "known_elapsed_ms": round(known_ms, 3), "unmeasured_elapsed_attempts": unknown_time}
+    return totals
+
+
+RETROSPECTIVE_LIMITATIONS = [
+    "Fixed retrospective cohort r24/r25; r23 excluded for strict source-chain failure C5.",
+    "Earlier historical population summaries and feasibility probes existed before registration; not blind or prospective.",
+    "Historical capture coverage is unknown; inference applies only to surviving eligible evidence.",
+    "A single pinned Inspector batch is a screen; production promotion requires separate qualification and owner authorization.",
+]
+
+
+def failure_provenance(root: Path) -> dict:
+    record = {"schema": RESULT_SCHEMA}
+    path = root / "run/retrospective-registration.json"
+    if path.exists():
+        registration = immutable_record(path)
+        checked = approved_retrospective_registration(root, digest(registration))
+        record = {"schema": RETROSPECTIVE_RESULT_SCHEMA, **retrospective_provenance(checked),
+                  "limitations": RETROSPECTIVE_LIMITATIONS}
+        if (root / "frozen-inputs/manifest.json").is_file():
+            frozen = read_frozen_manifest(root)
+            if any(frozen.get(key) != value for key, value in retrospective_provenance(checked).items()):
+                raise Refused("RESULT_ACCOUNTING_INVALID", "failure provenance")
+            record["population_freeze_seal"] = frozen["seal"]
+        else:
+            record["missing_prerequisite"] = "VALID_FROZEN_POPULATION"
+    else:
+        record["missing_prerequisite"] = "VALID_REGISTRATION_AND_FROZEN_POPULATION"
+    return record
+
+
+def terminal_launch_outcomes(root: Path) -> list[dict]:
+    directory = root / "run/stage-outcomes"
+    if not directory.exists():
+        return []
+    if directory.is_symlink() or not directory.is_dir():
+        raise Refused("REPLAY_STAGE_OUTCOME_INCOMPLETE")
+    records = []
+    for sequence, path in enumerate(sorted(directory.iterdir()), start=1):
+        record = immutable_record(path)
+        stage = record.get("stage")
+        if (stage not in MODEL_STAGES or path.name != f"{sequence:06d}-{stage}.json"
+                or record.get("sequence") != sequence or record.get("schema") != "forge-c/exp001-stage-outcome/1"
+                or not isinstance(record.get("outcome"), dict) or record["outcome"].get("state") not in ("COMPLETE", "INCOMPLETE")
+                or not isinstance(record.get("code_commit"), str) or not re.fullmatch(r"[0-9a-f]{40}", record["code_commit"])
+                or any(not isinstance(record.get(key), str) or not _HEX64.fullmatch(record[key])
+                       for key in ("runtime_sha256", "profile_sha256"))):
+            raise Refused("REPLAY_STAGE_OUTCOME_INCOMPLETE")
+        if records and any(record[key] != records[0][key] for key in ("code_commit", "runtime_sha256", "profile_sha256")):
+            raise Refused("REPLAY_STAGE_OUTCOME_CHANGED")
+        records.append(record)
+    if records and _STAGE_ACTIVE:
+        code = immutable_record(root / "run/code.json")["commit"]
+        repository = Path(__file__).resolve().parents[4]
+        runtime = sha256_file(root / "run/compute-runtime.json")
+        profile = sha256_file(repository / "config/factory/profiles/cpu.yaml")
+        if any(records[0][key] != value for key, value in (("code_commit", code), ("runtime_sha256", runtime), ("profile_sha256", profile))):
+            raise Refused("REPLAY_STAGE_OUTCOME_CHANGED")
+    return [record for record in records if record["stage"] != "result"]
+
+
+def require_completed_stages(root: Path, stages: tuple[str, ...]) -> None:
+    latest = {record["stage"]: record["outcome"]["state"] for record in terminal_launch_outcomes(root)}
+    if any(latest.get(stage) != "COMPLETE" for stage in stages):
+        raise Refused("REPLAY_STAGE_PREREQUISITE_INCOMPLETE")
+
+
+def _result_stage(root: Path, lifetime: int | None) -> None:
+    """Settle the immutable experiment evidence without loading workers or renewing a generation grant."""
+    if not (root / "sample/manifest.json").is_file():
+        path = root / "result/not-feasible.json"
+        if path.is_file():
+            result = immutable_record(path, SCORER_FILE_LIMIT)
+            if result.get("schema") == RETROSPECTIVE_RESULT_SCHEMA:
+                registration = approved_retrospective_registration(root, result["registration_sha256"])
+                frozen = read_frozen_manifest(root)
+                if (frozen["seal"] != result["population_freeze_seal"] or any(
+                        result[key] != value for key, value in retrospective_provenance(registration).items())):
+                    raise Refused("RESULT_ACCOUNTING_INVALID", "failure provenance")
+                result = {**result, "limitations": RETROSPECTIVE_LIMITATIONS}
+            if _STAGE_ACTIVE:
+                require_completed_stages(root, ("m0", "seal"))
+            immutable_json(root / "result/result.json", {**result, "status": "COMPLETE"})
+            return
+        terminal = terminal_launch_outcomes(root)
+        if not terminal or terminal[-1].get("outcome", {}).get("state") == "COMPLETE":
+            raise Refused("RESULT_STAGE_NOT_TERMINAL")
+        immutable_json(root / "result/result.json", {**failure_provenance(root), "status": "INCOMPLETE",
+                       "decision": "INCONCLUSIVE", "rule": "1e", "code": "RESULT_SAMPLE_MISSING", "launches": terminal})
+        return
+    manifest, manifest_sha = read_seal(root)
+    complete = True
+    missing = []
+    if (root / "result/stage-a.json").is_file() and not unfinished_publication(root / "result/stage-a.json"):
+        stage_a = verify_stage_a_selection(root, manifest, manifest_sha)
+        selected = stage_b_selection(manifest, stage_a)
+    else:
+        stage_a = {"status": "INCOMPLETE", "selected": []}
+        selected = []
+        complete = False
+        missing.append("STAGE_A_RESULT")
+    try:
+        check_replay_census(root, manifest, selected)
+    except Refused as exc:
+        if exc.code != "LEDGER_INCOMPLETE":
+            raise
+        complete = False
+        missing.append(exc.code)
+    stage_b = None
+    if selected and (root / "result/stage-b.json").is_file():
+        try:
+            if unfinished_publication(root / "result/stage-b.json"):
+                raise Refused("LEDGER_INCOMPLETE", "stage B publication")
+            stage_b = verify_stage_b_result(root, manifest, manifest_sha, stage_a)
+        except Refused as exc:
+            if exc.code != "LEDGER_INCOMPLETE":
+                raise
+            complete = False
+            missing.append("STAGE_B_LEDGER_INCOMPLETE")
+    if stage_b is not None:
+        items = stage_b["items"]
+    elif selected:
+        # A terminal launch failure preserves the measured outcomes, without treating incomplete cases as passing.
+        complete = False
+        missing.append("STAGE_B_RESULT")
+        items = {}
+        for item in selected:
+            items[item] = {}
+            for arm in ("control", "variant"):
+                if (root / "scores" / item / f"{arm}.json").is_file():
+                    try:
+                        items[item][arm] = verify_arm_score(root, manifest, manifest_sha, item, arm)
+                        continue
+                    except Refused as exc:
+                        if exc.code != "LEDGER_INCOMPLETE":
+                            raise
+                try:
+                    author = terminal_role(root, item, arm, "author", published_only=True, **author_bindings(manifest, item, arm))
+                except Refused as exc:
+                    if exc.code != "LEDGER_INCOMPLETE":
+                        raise
+                    author = {}
+                inspector = {}
+                packet_path = root / "score-inputs" / item / arm / "inspector.json"
+                if packet_path.is_file() and not unfinished_publication(packet_path):
+                    _, body = read_inspector_packet(root, item, arm)
+                    try:
+                        inspector = terminal_role(root, item, arm, "inspector", body=body, cap=manifest["C_I"], published_only=True)
+                    except Refused as exc:
+                        if exc.code != "LEDGER_INCOMPLETE":
+                            raise
+                items[item][arm] = {"author": author, "inspector": inspector, "accepted": None, "scored": False,
+                                    "code": "STAGE_B_INCOMPLETE"}
+    else:
+        # A registered A/A stop is a defensible terminal experiment; B never sends.
+        items = {}
+        if (root / "result/stage-b.json").is_file():
+            verify_stage_b_result(root, manifest, manifest_sha, stage_a)
+    terminal = terminal_launch_outcomes(root)
+    if missing and (not terminal or terminal[-1].get("outcome", {}).get("state") == "COMPLETE"):
+        raise Refused("RESULT_STAGE_NOT_TERMINAL")
+    latest = {record["stage"]: record["outcome"]["state"] for record in terminal}
+    required = ("m0", "seal", "stage-a") + (("stage-b",) if selected else ())
+    for stage in required:
+        if latest.get(stage) != "COMPLETE":
+            complete = False
+            missing.append("LAUNCH_" + stage.upper().replace("-", "_"))
+    if not terminal or (any(stage not in latest for stage in required) and terminal[-1]["outcome"]["state"] == "COMPLETE"):
+        raise Refused("RESULT_STAGE_NOT_TERMINAL")
+    census = []
+    accounting = replay_accounting(root, manifest, selected, census=census)
+    complete = complete and not any(role["pending_attempts"] or role["effect_unproven"]
+                                    for roles in accounting.values() for role in roles.values())
+    summary = summarize_experiment(manifest, stage_a, selected, items, ledger_complete=complete)
+    population = manifest["population"]
+    exclusions = {}
+    for row in population:
+        if row["code"] != "ELIGIBLE":
+            exclusions[row["code"]] = exclusions.get(row["code"], 0) + 1
+    eligible = len(population) - sum(exclusions.values())
+    if eligible != len(manifest["m0"]):
+        raise Refused("RESULT_ACCOUNTING_INVALID", "population")
+    efficiency = {}
+    for arm in ("control", "variant"):
+        roles = accounting[arm]
+        accepted = summary["accepted_by_arm"][arm]
+        charged = sum(row["charged_tokens"] for row in roles.values())
+        reported = sum(row["reported_tokens"] for row in roles.values())
+        elapsed = sum(row["known_elapsed_ms"] for row in roles.values())
+        efficiency[arm] = {"accepted_cases": accepted, "charged_tokens": charged, "reported_tokens": reported,
+                           "known_elapsed_ms": elapsed, "charged_tokens_per_accepted_case": charged / accepted if accepted else None,
+                           "reported_tokens_per_accepted_case": reported / accepted if accepted else None,
+                           "known_elapsed_ms_per_accepted_case": elapsed / accepted if accepted else None,
+                           "unmeasured_elapsed_attempts": sum(row["unmeasured_elapsed_attempts"] for row in roles.values())}
+    provenance = {"schema": RESULT_SCHEMA, "t0": manifest.get("t0")}
+    if manifest["schema"] == RETROSPECTIVE_SAMPLE_SCHEMA:
+        provenance = {"schema": RETROSPECTIVE_RESULT_SCHEMA, **{key: manifest[key] for key in (
+            "mode", "historical_cutoffs", "registration_sha256", "registration_seal", "population_freeze_seal")},
+                      "limitations": RETROSPECTIVE_LIMITATIONS}
+    lifetimes = [immutable_record(path) for path in sorted((root / "ledger/lifetimes").glob("[0-9]*.json"), key=lambda p: int(p.stem))
+                 if not unfinished_publication(path)]
+    result = {**provenance, **summary, "status": "COMPLETE" if summary["ledger_complete"] else "INCOMPLETE",
+              "manifest_sha256": manifest_sha, "population": population, "population_digest": manifest.get("population_digest"), "population_count": len(population), "eligible": eligible,
+              "exclusion_counts": exclusions, "stage_a": stage_a, "selected": selected, "items": items,
+              "role_totals": accounting, "attempt_census": census, "efficiency": efficiency, "lifetimes": lifetimes, "launches": terminal,
+              "missing_prerequisites": missing, "gpu_transform": manifest["gpu_transform"], "qualification": "CPU screen, not production-equivalent inspection"}
+    immutable_json(root / "result/result.json", result)
+
+def result_stage(root: Path, lifetime: int | None) -> None:
+    try:
+        _result_stage(root, lifetime)
+    except Refused as exc:
+        if exc.code == "RESULT_STAGE_NOT_TERMINAL":
+            raise
+        try:
+            provenance = failure_provenance(root)
+        except (Refused, KeyError, ValueError, OSError):
+            provenance = {"schema": RETROSPECTIVE_RESULT_SCHEMA if (root / "run/retrospective-registration.json").exists()
+                          else RESULT_SCHEMA, "missing_prerequisite": "VALID_RESULT_PROVENANCE"}
+        try:
+            launches = terminal_launch_outcomes(root)
+        except (Refused, OSError):
+            launches = []
+        immutable_json(root / "result/result.json", {**provenance, "status": "INVALID", "decision": "INCONCLUSIVE",
+                       "rule": "1e", "code": exc.code, "launches": launches})
+        raise StageStop("RESULT_ACCOUNTING_INVALID") from exc
+
+
+STAGE_RUNNERS = {"m0": m0_stage, "seal": seal_stage, "stage-a": stage_a, "stage-b": stage_b, "result": result_stage}
 
 
 PROBE_WORKER_PROMPT = "Once upon a time"

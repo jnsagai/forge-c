@@ -283,3 +283,24 @@ def test_launcher_lock_and_stack_unchanged(tmp_path, monkeypatch):
     with pytest.raises(Refused) as exc:
         launch(root, Fake(root))
     assert exc.value.code == "REPLAY_STACK_CHANGED"
+
+
+def test_recorded_launch_binds_terminal_outcome_and_refuses_unqualified_root(tmp_path):
+    from forge_factory.afo import exp001_replay as X
+
+    _, root = private_root(tmp_path)
+    kw = prepared(root)
+    fake = Fake(root, driver_status=(1,))
+    profile = cpu_profile(root)
+    profile["_sha256"] = "a" * 64
+    out = L.launch_recorded(root, root.parent / "code", "stage-a", profile, prim=fake.prim(), python="/py", **kw)
+    rows = X.terminal_launch_outcomes(root)
+    assert out["state"] == "INCOMPLETE" and rows[0]["outcome"] == out
+    assert rows[0]["runtime_sha256"] == digest_bytes(RUNTIME) and rows[0]["profile_sha256"] == profile["_sha256"]
+    assert rows[0]["stage"] == "stage-a" and rows[0]["sequence"] == 1
+    with pytest.raises(Refused, match="EXP001_STAGE_NOT_ENABLED"):
+        L.launch_recorded(root, root.parent / "code", "stage-b", profile, **kw)
+    root.chmod(0o750)
+    with pytest.raises(Refused, match="REPLAY_ROOT_NOT_PRIVATE"):
+        L.launch_recorded(root, root.parent / "code", "stage-a", profile, **kw)
+    assert X.terminal_launch_outcomes(root) == rows

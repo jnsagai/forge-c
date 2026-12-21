@@ -219,10 +219,20 @@ def test_active_seal_checks_guard_before_loading_and_publishes(tmp_path, monkeyp
 
     def gpu(*args, **kwargs):
         def run(order, bodies):
-            return {"profile": "fixture", "profile_sha256": "a" * 64,
+            return {"profile": "fixture", "profile_sha256": "a" * 64, "scoring_inputs_sha256": "c" * 64, "reasoning_policy": {},
                     "items": {sha: {"gpu_max_tokens": 8192, "reasoning_effort": "medium",
                                     "gpu_transformed_sha256": "f" * 64} for sha in bodies}}
         return run
+
+    # This fixture isolates seal pacing. The separate scoring tests exercise real source mirrors.
+    for order in registration["orders"]:
+        path = root / "m0" / f"{order}.json"
+        record = json.loads(path.read_bytes())
+        record["scoring_inputs_sha256"] = "c" * 64
+        path.unlink()
+        immutable_json(path, record)
+    monkeypatch.setattr(X, "read_scoring_inputs", lambda root, order, sha: {"source": {
+        "revision": registration["revisions"][order]["rp"], "profile_sha256": "a" * 64, "scoring_inputs_sha256": "c" * 64, "reasoning_policy": {}, "reasoning_policy": {}}})
 
     monkeypatch.setattr(X, "_STAGE_ACTIVE", True)
     monkeypatch.setattr(X, "approved_variant_record", lambda *args: variant_record)

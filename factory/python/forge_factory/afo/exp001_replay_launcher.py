@@ -333,6 +333,38 @@ def launch(root: Path, code: Path, stage: str, profile: dict, *, prim: Primitive
         os.close(lock)
 
 
+def launch_recorded(root: Path, code: Path, stage: str, profile: dict, **kwargs) -> dict:
+    """Record each terminal launcher result in the private run, including failed admission after preconditions."""
+    from .exp001_replay import stage_gate
+    stage_gate(stage)
+    # Never publish an outcome to an unverified root.
+    checked = preconditions(root, code, base=kwargs.get("base", QUALIFICATION_BASE),
+                            production=kwargs.get("production", PRODUCTION_ROOT),
+                            runtime_source=kwargs.get("runtime_source", RUNTIME_SOURCE))
+    directory = root / "run/stage-outcomes"
+    directory.mkdir(mode=0o700, exist_ok=True)
+    lock = os.open(root / "run/stage-outcomes.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        names = [path.name for path in directory.iterdir()]
+        if any(not re.fullmatch(r"[0-9]{6}-(m0|seal|stage-a|stage-b|result)\.json", name) for name in names):
+            raise Refused("REPLAY_STAGE_OUTCOME_INCOMPLETE")
+        sequence = 1 + max((int(name[:6]) for name in names), default=0)
+        try:
+            outcome = launch(root, code, stage, profile, **kwargs)
+        except (Refused, OSError, subprocess.SubprocessError) as exc:
+            outcome = {"state": "INCOMPLETE", "lifetimes": [], "reason": getattr(exc, "code", type(exc).__name__)}
+        record = {"schema": "forge-c/exp001-stage-outcome/1", "sequence": sequence, "stage": stage,
+                  "code_commit": checked["code_commit"], "runtime_sha256": checked["runtime_sha256"],
+                  "profile_sha256": profile["_sha256"], "outcome": outcome,
+                  "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+        immutable_json(directory / f"{sequence:06d}-{stage}.json", record)
+        return outcome
+    finally:
+        fcntl.flock(lock, fcntl.LOCK_UN)
+        os.close(lock)
+
+
 def probe(root: Path, code: Path, profile: dict, *, prim: Primitives | None = None, python: str = DRIVER_PY,
           base: Path = QUALIFICATION_BASE, production: Path = PRODUCTION_ROOT,
           runtime_source: Path = RUNTIME_SOURCE, worker: dict | None = None) -> dict:
@@ -394,14 +426,14 @@ def probe(root: Path, code: Path, profile: dict, *, prim: Primitives | None = No
 
 
 def main(argv=None) -> int:
-    """`probe --root R --code C`: the B7 host probe, with the replay profile patched from the clone's cpu.yaml and
-    published at `R/run/profile.yaml`. Only `probe` has a command line; the model stages are launched by `launch`."""
+    """The B7 host probe or a qualified, explicitly selected private replay stage."""
     import argparse
 
     import yaml
 
     cli = argparse.ArgumentParser(prog="exp001_replay_launcher")
-    cli.add_argument("command", choices=("probe",))
+    cli.add_argument("command", choices=("probe", "run"))
+    cli.add_argument("--stage", choices=("m0", "seal", "stage-a", "stage-b", "result"))
     cli.add_argument("--root", type=Path, required=True)
     cli.add_argument("--code", type=Path, required=True)
     cli.add_argument("--worker-gguf", type=Path, help="section 8.8 worker part: a tiny GGUF (never the reference)")
@@ -410,6 +442,17 @@ def main(argv=None) -> int:
     if bool(args.worker_gguf) != bool(args.worker_sha256):
         raise SystemExit("REPLAY_PROBE_WORKER_PIN_REQUIRED:probe")
     root, code = args.root.resolve(), args.code.resolve()
+    if args.command == "run":
+        if not args.stage or args.worker_gguf is not None:
+            cli.error("run requires --stage; worker probe arguments are probe-only")
+        text = (code / "config/factory/profiles/cpu.yaml").read_bytes()
+        profile = {**yaml.safe_load(text), "_sha256": hashlib.sha256(text).hexdigest()}
+        outcome = launch_recorded(root, code, args.stage, profile)
+        print(json.dumps({"state": outcome["state"], "lifetimes": len(outcome.get("lifetimes", [])),
+                          "reason": outcome.get("reason"), "driver_status": outcome.get("driver_status")}, sort_keys=True))
+        return 0 if outcome["state"] == "COMPLETE" else 3
+    if args.stage:
+        cli.error("--stage requires run")
     try:
         # review R2: the root is checked before anything is written under it
         preconditions(root, code)
