@@ -139,10 +139,9 @@ def test_stage_a_runs_each_control_twice_and_reuses_all_replies(tmp_path):
     asyncio.run(run())
 
 
-def test_stage_a_is_registered_but_disabled():
+def test_stage_a_is_registered_and_enabled():
     assert X.STAGE_RUNNERS["stage-a"] is X.stage_a
-    with pytest.raises(Refused, match="EXP001_STAGE_NOT_ENABLED"):
-        X.stage_gate("stage-a")
+    X.stage_gate("stage-a")
 
 
 def test_two_unknowns_retire_each_lifetime_before_another_case(tmp_path):

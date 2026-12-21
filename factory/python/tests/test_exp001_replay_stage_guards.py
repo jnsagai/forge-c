@@ -13,11 +13,12 @@ from test_exp001_replay_rebuild import rp  # noqa: F401 - the Rp harness fixture
 # --- B1 -------------------------------------------------------------------------------------------------------
 
 
-def test_b1_no_stage_is_enabled_and_the_launcher_refuses_each_before_anything_starts(tmp_path):
+def test_b1_disabled_stages_are_refused_before_anything_starts(tmp_path, monkeypatch):
     import test_exp001_replay_launcher as TL
     from forge_factory.afo import exp001_replay_launcher as L
 
-    assert X.ENABLED_STAGES == frozenset()
+    assert X.ENABLED_STAGES == frozenset(X.MODEL_STAGES)
+    monkeypatch.setattr(X, "ENABLED_STAGES", frozenset())
     for stage in (*X.MODEL_STAGES, "dry-run", "chain"):
         _, root = TL.private_root(tmp_path / stage)
         fake = TL.Fake(root)
@@ -50,7 +51,8 @@ def test_b2_a_real_stage_cannot_inject_hooks_and_needs_the_guard(tmp_path, monke
     assert _ctx(tmp_path, guard=guard).authority is None
 
 
-def test_b2_the_stage_flag_is_set_while_a_model_stage_runs_and_cleared_after(tmp_path):
+def test_b2_the_stage_flag_is_set_while_a_model_stage_runs_and_cleared_after(tmp_path, monkeypatch):
+    monkeypatch.setattr(X, "ENABLED_STAGES", frozenset())
     root = tmp_path / "m0"
     immutable_json(root / "run/code.json", {"commit": "b" * 40})
     seen = []
@@ -396,3 +398,12 @@ def test_m0_samples_while_workers_load_and_checks_before_rebuild(tmp_path, monke
         "variant_record_sha256": "b" * 64, "variant_appendix": "/fixture/appendix.md", "rp_py": "/fixture/python"}))
     assert events.index("rebuild") < events.index("teardown-start")
     assert events[-1] == "teardown-end"
+
+
+def test_enabled_driver_refuses_a_nonprivate_checkout_before_entering_stage(tmp_path, monkeypatch):
+    body_calls = []
+    monkeypatch.setattr(X, "driver_checkout", lambda root, checkout: "a" * 40)
+    monkeypatch.setitem(X.STAGE_RUNNERS, "m0", lambda *args: body_calls.append(args))
+    with pytest.raises(SystemExit, match="REPLAY_DRIVER_VENUE_CHANGED:m0"):
+        X.main(["m0", "--root", str(tmp_path)])
+    assert body_calls == [] and X._STAGE_ACTIVE is False

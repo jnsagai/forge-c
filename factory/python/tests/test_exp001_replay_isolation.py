@@ -111,6 +111,7 @@ def test_interpreter_identity_refuses_a_venv_that_imports_forge_factory(tmp_path
 
 
 def test_dry_run_cli_and_disabled_stages(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(X, "ENABLED_STAGES", frozenset())
     from forge_factory.afo import authz
 
     tmp_path.chmod(0o700)

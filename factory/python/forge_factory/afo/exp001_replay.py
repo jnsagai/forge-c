@@ -84,10 +84,10 @@ DESIGN_PATH = "factory/python/forge_factory/lrtx/swe3_design.py"
 BASE_RECORDS_ACCEPTED = True
 
 
-# B1: the model-using stages. None is enabled: the driver gate and the launcher refuse every stage not listed in
-# ENABLED_STAGES (enabling one is a separate, reviewed change).
+# B1: the independently reviewed private replay stages. The launcher and driver enforce private venue
+# and the existing per-send sample-bound CPU authorization. No production workflow invokes these stages.
 MODEL_STAGES = ("m0", "seal", "stage-a", "stage-b", "result")
-ENABLED_STAGES: frozenset = frozenset()
+ENABLED_STAGES: frozenset = frozenset(MODEL_STAGES)
 # B2: set while a real stage runs in this process; injected test hooks are then refused.
 _STAGE_ACTIVE = False
 
@@ -4106,9 +4106,9 @@ def replay_workers(root: Path):
 
 
 def m0_stage(root: Path, lifetime: int | None) -> None:
-    """The `m0` stage body (not enabled). `ROOT/run/m0.json` names the orders, the lane, the state root and each
+    """The private `m0` stage body. `ROOT/run/m0.json` names the orders, the lane, the state root and each
     order's Rv clone. The CPU workers run for rule 9 and the H9 Inspector fit; the lifetime record and the start
-    guards come first (D4); every measurement waits for the section 5.6 pacer (D2). NOT_RUN: needs the CRE replay
+    guards come first (D4); every measurement waits for the section 5.6 pacer (D2). Execution requires the CRE replay
     profile and the reference GGUFs on the 4-23 set."""
     config = _read_json(Path(root) / "run/m0.json")
     asyncio.run(_m0_async(Path(root), lifetime or 1, config))
@@ -5585,13 +5585,19 @@ def main(argv=None, *, checkout=None) -> int:
             raise SystemExit(f"{exc.code}:probe") from None
         print(json.dumps(record, sort_keys=True))
         return 0
-    # A model-using stage: the checkout comes first (B3), then the gate (B1). No stage is enabled, so nothing here
-    # reads production or sends a request.
+    # The checkout comes first (B3), then the reviewed stage gate and private venue check. The real stages
+    # preserve the independently constrained CPU profile, sample and per-send authority.
     global _STAGE_ACTIVE
     _STAGE_ACTIVE = True
     try:
-        driver_checkout(args.root.resolve(), checkout)
+        root = args.root.resolve()
+        commit = driver_checkout(root, checkout)
         stage_gate(args.stage)
+        if checkout is None:
+            from .exp001_replay_launcher import preconditions
+            code = root / "code"
+            if Path(__file__).resolve().parents[4] != code or preconditions(root, code)["code_commit"] != commit:
+                raise Refused("REPLAY_DRIVER_VENUE_CHANGED")
         body = STAGE_RUNNERS.get(args.stage)
         if body is None:
             raise Refused("EXP001_STAGE_NOT_IMPLEMENTED", args.stage)

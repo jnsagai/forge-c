@@ -75,7 +75,7 @@ def test_b7_driver_probe_runs_the_checkout_and_records_its_affinity(tmp_path):
     with pytest.raises(SystemExit) as exc:
         X.main(["probe", "--root", str(tmp_path / "r2"), "--lifetime", "1"], checkout=lambda s, c: None)
     assert str(exc.value) == "PRODUCTION_READ_REFUSED:probe"  # no run/code.json: the bounded reader refuses
-    assert X.ENABLED_STAGES == frozenset() and "probe" not in X.MODEL_STAGES
+    assert X.ENABLED_STAGES == frozenset(X.MODEL_STAGES) and "probe" not in X.MODEL_STAGES
 
 
 # --- host integration (opt-in) ---------------------------------------------------------------------------------

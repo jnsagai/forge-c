@@ -146,10 +146,9 @@ def test_retrospective_missing_m0_item_refuses_seal(tmp_path):
         build(root, registration)
     assert not (root / "sample/manifest.json").exists()
 
-def test_seal_stage_is_registered_but_disabled():
+def test_seal_stage_is_registered_and_enabled():
     assert X.STAGE_RUNNERS["seal"] is X.seal_stage
-    with pytest.raises(Refused, match="EXP001_STAGE_NOT_ENABLED"):
-        X.stage_gate("seal")
+    X.stage_gate("seal")
 
 
 def test_active_seal_checks_guard_before_loading_and_publishes(tmp_path, monkeypatch):

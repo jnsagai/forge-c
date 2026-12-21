@@ -319,6 +319,7 @@ def test_d4_the_stage_runner_holds_the_flag_and_maps_the_exits(tmp_path):
 
 
 def test_d4_main_runs_the_stage_body_only_after_the_gate(tmp_path, monkeypatch):
+    monkeypatch.setattr(X, "ENABLED_STAGES", frozenset())
     root = tmp_path / "m0"
     immutable_json(root / "run/code.json", {"commit": "b" * 40})
     ran = []
