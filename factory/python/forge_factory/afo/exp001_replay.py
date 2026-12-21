@@ -5253,7 +5253,9 @@ def terminal_launch_outcomes(root: Path) -> list[dict]:
         code = immutable_record(root / "run/code.json")["commit"]
         repository = Path(__file__).resolve().parents[4]
         runtime = sha256_file(root / "run/compute-runtime.json")
-        profile = sha256_file(repository / "config/factory/profiles/cpu.yaml")
+        from ..lrtx.profile import load as load_profile
+
+        profile = load_profile("cpu", repository / "config/factory/profiles")["_sha256"]
         if any(records[0][key] != value for key, value in (("code_commit", code), ("runtime_sha256", runtime), ("profile_sha256", profile))):
             raise Refused("REPLAY_STAGE_OUTCOME_CHANGED")
     return [record for record in records if record["stage"] != "result"]

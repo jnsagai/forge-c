@@ -261,7 +261,7 @@ def launch(root: Path, code: Path, stage: str, profile: dict, *, prim: Primitive
     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     before = stack_sha256()
     try:
-        services = root / "services.json"
+        services = root / "run/services.json"
         holder = None
         if services.is_file():
             prior = json.loads(services.read_bytes())
@@ -445,8 +445,9 @@ def main(argv=None) -> int:
     if args.command == "run":
         if not args.stage or args.worker_gguf is not None:
             cli.error("run requires --stage; worker probe arguments are probe-only")
-        text = (code / "config/factory/profiles/cpu.yaml").read_bytes()
-        profile = {**yaml.safe_load(text), "_sha256": hashlib.sha256(text).hexdigest()}
+        from ..lrtx.profile import load as load_profile
+
+        profile = load_profile("cpu", code / "config/factory/profiles")
         outcome = launch_recorded(root, code, args.stage, profile)
         print(json.dumps({"state": outcome["state"], "lifetimes": len(outcome.get("lifetimes", [])),
                           "reason": outcome.get("reason"), "driver_status": outcome.get("driver_status")}, sort_keys=True))

@@ -253,13 +253,15 @@ def test_no_restart_without_quiet_and_other_driver_failures(tmp_path):
 
 def test_holder_reused_only_on_identity_match(tmp_path):
     _, root = private_root(tmp_path)
-    (root / "services.json").write_text(json.dumps({"holder": {"pid": 4242}, "holder_identity": {"pid": 4242,
+    (root / "run").mkdir()
+    (root / "run/services.json").write_text(json.dumps({"holder": {"pid": 4242}, "holder_identity": {"pid": 4242,
                                                                                                    "start": 1}}))
     fake = Fake(root)
     launch(root, fake)
     assert "outer_holder" not in fake.steps
     _, root2 = private_root(tmp_path / "b")
-    (root2 / "services.json").write_text(json.dumps({"holder": {"pid": 4242}, "holder_identity": {"pid": 4242,
+    (root2 / "run").mkdir()
+    (root2 / "run/services.json").write_text(json.dumps({"holder": {"pid": 4242}, "holder_identity": {"pid": 4242,
                                                                                                     "start": 1}}))
     fake = Fake(root2, holder_alive=-1)  # same pid, another process
     launch(root2, fake)
@@ -304,3 +306,24 @@ def test_recorded_launch_binds_terminal_outcome_and_refuses_unqualified_root(tmp
     with pytest.raises(Refused, match="REPLAY_ROOT_NOT_PRIVATE"):
         L.launch_recorded(root, root.parent / "code", "stage-a", profile, **kw)
     assert X.terminal_launch_outcomes(root) == rows
+
+
+def test_run_cli_binds_the_native_resolved_cpu_profile(tmp_path, monkeypatch):
+    import hashlib
+    import shutil
+    from forge_factory.lrtx import profile as native_profile
+
+    _, root = private_root(tmp_path)
+    code = root / "code"
+    profiles = code / "config/factory/profiles"
+    profiles.mkdir(parents=True)
+    source = REPO / "config/factory/profiles"
+    shutil.copyfile(source / f"{native_profile.MANAGED_REFERENCE_PROFILE}.yaml", profiles / f"{native_profile.MANAGED_REFERENCE_PROFILE}.yaml")
+    content = L.profile_patch((source / "cpu.yaml").read_text(), root)
+    (profiles / "cpu.yaml").write_text(content)
+    captured = []
+    monkeypatch.setattr(L, "launch_recorded", lambda root, code, stage, profile: captured.append(profile) or {"state": "COMPLETE"})
+    assert L.main(["run", "--stage", "stage-a", "--root", str(root), "--code", str(code)]) == 0
+    assert captured[0]["_sha256"] == native_profile.load("cpu", profiles)["_sha256"]
+    assert captured[0]["_sha256"] != hashlib.sha256(content.encode()).hexdigest()
+    assert Path(captured[0]["managed_compute"]["default_root"]) == root
