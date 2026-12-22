@@ -5,7 +5,7 @@ This file is the in-repository copy of the FINAL EXP-001 contract (revision 3, s
 2026-12-20 that supersedes the contract wherever they differ (EXP-D22's `LINE_REPO` and the `factory_revision`
 field). The contract's `W0` path names a working copy; the in-repository W0 contract is
 `owner-signature-waiver.md`. Code: `factory/python/forge_factory/afo/exp001_replay.py` and `exp001_replay_launcher.py`; tests:
-`factory/python/tests/test_exp001_replay_*.py`. The replay itself has not been run.
+`factory/python/tests/test_exp001_replay_*.py`. The dated successor pacing amendment at the end of this file supersedes the original §5.6 successor collection rule. The current qualification record is in `evidence/egm-hierarchical-mape-k/exp001-replay/successor-latency-and-m0-recovery.md`.
 
 ---
 
@@ -915,3 +915,17 @@ Rp is that commit, cloned with `git clone --no-local <case>/repo ROOT/rp/<sha>`.
 ## Addendum EXP-D29 — retrospective protocol
 
 The owner approved a retrospective matched comparison on 2026-12-20, subject to independent EGM review. The [EXP-D29 amendment](exp001-request-replay-retrospective.md) at SHA-256 `c6413eee54b22e8d53d033c42982b182b876760c5e6398e85a570fa15c90ee66` received independent ACCEPT after two bounded rounds. The recorded owner decision and review evidence are in [retrospective-review.json](../../../../evidence/egm-hierarchical-mape-k/exp001-replay/retrospective-review.json). EXP-D29 supersedes historical chronology and cohort provisions only for retrospective mode. Original prospective /1 chronology remains applicable. Implementation and execution qualification are pending.
+
+
+## Owner-authorized successor pacing amendment (2026-12-22)
+
+The owner directed removal of the mandatory two-hour successor latency collection wait. This amendment supersedes the original §5.6 baseline and order-change timing while preserving the original contract and retrospective registration for comparison.
+
+- At startup and on every successor order, immediately establish the per-role/task-kind median from available verified visit notes in the preceding two-hour lookback. Five measured notes are still required for a baselined kind. Re-evaluate the empty baseline on the existing ten-minute monitoring interval. The lookback is a maximum historical window and imposes no minimum collection duration.
+- Verify the current native command and active order before and after each observation. Distinguish an empty valid history from inaccessible, malformed or changed production evidence. An absent, terminal, changed or invalid production order or incomplete observation remains a hard pause.
+- The 15% latency comparison remains active by default. A separate exact-root, cohort-bound owner decision may make a measured latency deviation or a verified empty latency baseline advisory for the private EXP-001 experiment. Record the approval identity, measured values, raw reasons and blocking reasons. Absence of measurement remains unmeasured. The private root's code and immutable authorization receipt are required; other roots retain default behavior.
+- Physical resource and confinement safeguards, guard-service exclusion, independent acceptance, immutable evidence accounting and stage/lifetime bounds remain in force. After an unresolved hard pause, the existing thirty-minute quiet interval restarts on a new process or stage lifetime. Termination and cooldown evidence remain durable across approved root transfers.
+
+### Historical M0 recovery
+
+Retrospective recovery may use the original sealed operation-contract checkpoint when the historical grouped or standalone checkpoint envelope can be verified against its bound order, unit, operation and receipt. Preserve original source, design, capture, registration and scoring bindings. The exact previously reviewed M0 inventory for an interrupted attempt may be imported into a newly authorized private root only after verifying the original item and outcome digests, frozen population, runtime, interpreter, semantic profile and source/stub identities. The new stage must complete natively with its own code and receipts. Prior outcomes, pacing history, lifetime facts and confinement violations remain separate custody evidence. The recovery grants no experiment result, Inspector approval or GPU promotion.
