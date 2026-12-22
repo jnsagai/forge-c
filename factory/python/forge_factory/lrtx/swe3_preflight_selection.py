@@ -308,6 +308,8 @@ def reconcile_reader(detail, output):
         return
     with (progress._native(detail) as native, native.lock("acceptance.lock", blocking=False, single_link=True),
           native.lock(blocking=False, single_link=True)):
+        if str(output) != native.order["preflight"]["output"]:
+            return {"status": "UNRESOLVED", "reason": "PREFLIGHT_ADVISORY_OUTPUT_CHANGED"}
         try:
             reader = native.reader()
         except (OSError, KeyError, TypeError, ValueError):
@@ -324,9 +326,11 @@ def reconcile_reader(detail, output):
                 pass
             detached = progress.detach_locked(native, output, reader)
             return {"status": "CLEARED", "generation": detached["generation"]}
-        if progress.advisory_present(native):
-            # Detachment may have durably advanced the generation before one progress write failed.
-            # Finish the same cleanup; the earlier disabled generation already fences stale readers.
-            progress.clear_advisory_locked(native)
-            return {"status": "CLEARED", "generation": reader["generation"]}
-        return None
+        if reader["generation"] == 0:
+            if progress.advisory_present(native):
+                return {"status": "UNRESOLVED", "reason": "PREFLIGHT_ADVISORY_FENCE_UNPROVEN"}
+            return None
+        # A previous detach may have made both renames visible but failed their directory sync.
+        # Recheck and durably finish the same generation, even when both files already look clear.
+        progress.clear_advisory_locked(native)
+        return {"status": "CLEARED", "generation": reader["generation"]}

@@ -258,6 +258,16 @@ class Progress:
         path = self.detail / name
         return tasks.read(path) if path.is_file() else None
 
+    def read_object(self, name):
+        """An absent optional file differs from an existing malformed or JSON-null object."""
+        try:
+            value = _read(self.fd, name, private=False) if self.fd is not None else tasks.read(self.detail / name)
+        except FileNotFoundError:
+            return None
+        if not isinstance(value, dict):
+            raise ValueError("Invalid preflight progress object")
+        return value
+
     def save(self, name, value):
         if self.fd is not None:
             _save(self.fd, name, value)
@@ -266,7 +276,7 @@ class Progress:
 
     def reader(self):
         order = self.order["order_sha256"]
-        state = self.read(STATE)
+        state = self.read_object(STATE)
         if state is None:
             return {"schema": READER, "order": order, "generation": 0, "enabled": False, "pointer": None}
         if (state["schema"] != READER or state["order"] != order or type(state["generation"]) is not int
@@ -408,11 +418,9 @@ def detach_locked(progress, output, state):
 
 def advisory_present(progress):
     """Check both persisted surfaces without filtering away an interrupted cleanup."""
-    status = progress.read(STATUS)
-    history = progress.read(HISTORY)
-    if (status is not None and not isinstance(status, dict)
-            or history is not None and (not isinstance(history, dict)
-                                        or any(not isinstance(row, dict) for row in history.values()))):
+    status = progress.read_object(STATUS)
+    history = progress.read_object(HISTORY)
+    if history is not None and any(not isinstance(row, dict) for row in history.values()):
         raise ValueError("Invalid preflight progress surfaces")
     return "cpu_preflight" in (status or {}) or any("cpu_preflight" in row for row in (history or {}).values())
 
@@ -425,6 +433,9 @@ def clear_advisory_locked(progress):
             progress.write_status(status)
         elif (history := progress.history()) is not None:
             progress.save(HISTORY, history)
+    # A previous rename may have completed with an uncertain directory sync.
+    if progress.fd is not None:
+        os.fsync(progress.fd)
     if advisory_present(progress):
         raise ValueError("Preflight progress cleanup is incomplete")
 
