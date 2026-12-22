@@ -41,3 +41,21 @@ sample. Actual candidate-arm comparisons, independent quality adjudication
 and final CRE result settlement remain pending. No efficacy or promotion
 decision is asserted. The private experimental data and raw outputs remain
 in their original custody.
+
+## Stage A completed and Stage B admitted, 23:33 UTC
+
+The actual isolated Omniverse2 campaign R5 completed Stage A at 23:31:13 UTC. The native launcher recorded `COMPLETE` on pinned private source `926bdd3eebff5464e8ecc3c7eeab290ab4a51d20`, profile `4eaec869111827e5fa5989fc74961d27c90ef9228a8b6ca6bf5b964f180def7d`, and CPU runtime `a3f115c463be4c210d979015de43ebfe1a6c0f5489b19d449631d3353956aa53`. The registered Stage A result was `READY`, with all 12 control replies measured, no truncation and 24 selected Stage B cases. The native sealed sample digest remains `960ab9ce171462b87e1cf8df9be2e9f511f27369da011b54e2f657ffc66985ba`.
+
+| Registered control measurement | Actual value |
+| --- | ---: |
+| Completed control replies | 12 / 12 |
+| Total output tokens | 154,960 |
+| Aggregate measured response time | 19,178.503 s |
+| Effective output rate | 8.0799 tokens/s |
+| Control truncation | 0% |
+| A/A paired interval, lower / mean / upper | −0.13265 / −0.02960 / 0.07345 |
+| Stage B selection | 24 cases |
+
+Stage A result file SHA-256 `95cdbbc9f46cb3ca8f15f999bf94f3168ae6f9d45ea8ab8cf75b1d32f44c8706`; native terminal stage record SHA-256 `5fb2efa803b06c990540af23c1e06a6b8ad8720208cd44f02f9bd57ca28bbc66`. The existing privately admitted campaign authorizes both stages against the immutable sample before invoking the native launcher. Its Stage B service automatically entered RUNNING and durably sent the first variant Author request at 23:33:21 UTC (SENT receipt SHA-256 `ddae2573dc172091a3730e4c7565e802dcad646b56a4c292bcbe4e03923034b1`). No separate production activation occurred. The observed production guard continued to identify active TIM r34 without a hard pause.
+
+The `READY` decision supports executing the registered matched comparison. It is not the final EXP-001 efficacy or CRE result. Stage B candidate and baseline Author outputs, eligible independent Inspector adjudications, complete call accounting and final result settlement remain pending. The private root retains all original evidence and raw model outputs.
