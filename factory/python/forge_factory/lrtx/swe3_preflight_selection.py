@@ -312,14 +312,21 @@ def reconcile_reader(detail, output):
             reader = native.reader()
         except (OSError, KeyError, TypeError, ValueError):
             # Advisory state is unusable, and its generation cannot be advanced safely.
-            return
+            return {"status": "UNRESOLVED", "reason": "PREFLIGHT_ADVISORY_READER_INVALID"}
         if reader["enabled"]:
             try:
                 with presenting(native, reader["pointer"]):
-                    return
+                    return None
             except Refused as exc:
                 if exc.code == "OPERATIONS_INTENT_BUSY":
-                    return
+                    return {"status": "UNRESOLVED", "reason": "OPERATIONS_INTENT_BUSY"}
             except (OSError, KeyError, TypeError, ValueError, RuntimeError):
                 pass
-            progress.detach_locked(native, output, reader)
+            detached = progress.detach_locked(native, output, reader)
+            return {"status": "CLEARED", "generation": detached["generation"]}
+        if progress.advisory_present(native):
+            # Detachment may have durably advanced the generation before one progress write failed.
+            # Finish the same cleanup; the earlier disabled generation already fences stale readers.
+            progress.clear_advisory_locked(native)
+            return {"status": "CLEARED", "generation": reader["generation"]}
+        return None

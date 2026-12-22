@@ -402,15 +402,31 @@ def detach_locked(progress, output, state):
         result = _save_reader(progress, state, None)
     else:
         result = {"order_sha256": progress.order["order_sha256"], "generation": state["generation"], "enabled": False}
-    status = progress.read(STATUS)
-    if status is not None:
-        progress.write_status(status)
-    elif (history := progress.history()) is not None:
-        progress.save(HISTORY, history)
-    if ("cpu_preflight" in (progress.read(STATUS) or {})
-            or any("cpu_preflight" in row for row in (progress.read(HISTORY) or {}).values())):
-        raise ValueError("Preflight progress cleanup is incomplete")
+    clear_advisory_locked(progress)
     return result
+
+
+def advisory_present(progress):
+    """Check both persisted surfaces without filtering away an interrupted cleanup."""
+    status = progress.read(STATUS)
+    history = progress.read(HISTORY)
+    if (status is not None and not isinstance(status, dict)
+            or history is not None and (not isinstance(history, dict)
+                                        or any(not isinstance(row, dict) for row in history.values()))):
+        raise ValueError("Invalid preflight progress surfaces")
+    return "cpu_preflight" in (status or {}) or any("cpu_preflight" in row for row in (history or {}).values())
+
+
+def clear_advisory_locked(progress):
+    """Clear and read back both native progress files while holding the existing progress lock."""
+    if advisory_present(progress):
+        status = progress.read(STATUS)
+        if status is not None:
+            progress.write_status(status)
+        elif (history := progress.history()) is not None:
+            progress.save(HISTORY, history)
+    if advisory_present(progress):
+        raise ValueError("Preflight progress cleanup is incomplete")
 
 
 def change_reader(detail, output, action, report_digest=None):

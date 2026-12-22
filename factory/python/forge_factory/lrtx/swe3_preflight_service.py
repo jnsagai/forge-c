@@ -622,7 +622,12 @@ def settle_gated(detail, output):
     settled = settle(detail, output)
     if settled["status"] == "SETTLED":
         try:
-            reconcile_reader(detail, output)
-        except progress.Unavailable:
-            pass  # The next owner poll or publication will recheck advisory state.
+            advisory = reconcile_reader(detail, output)
+        except progress.Busy:
+            advisory = {"status": "UNRESOLVED", "reason": "PREFLIGHT_ADVISORY_NATIVE_BUSY"}
+        except (OSError, KeyError, TypeError, ValueError, RuntimeError):
+            advisory = {"status": "UNRESOLVED", "reason": "PREFLIGHT_ADVISORY_CLEANUP_UNPROVEN"}
+        if advisory is not None:
+            # Worker settlement is durable and independent of the optional reader cleanup.
+            return {**settled, "advisory_cleanup": advisory}
     return settled
