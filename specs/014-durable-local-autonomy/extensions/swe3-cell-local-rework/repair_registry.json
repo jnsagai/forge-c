@@ -1,0 +1,51 @@
+{
+  "schema": "forge-c/repair-registry-example/1",
+  "revision": 1,
+  "rules": [
+    {
+      "id": "oracle.duplicate-word",
+      "version": 1,
+      "state": "OFFLINE_ONLY",
+      "match": {
+        "group": "items", "work_product": "USPEC", "check": "IQ-11",
+        "classification": "PRESENTATION", "cause": "DUPLICATE_ORACLE_WORD", "field": "oracle"
+      },
+      "operator": "delete_repeated_word",
+      "requires": ["assigned_exact_span", "single_repetition"],
+      "writes": ["oracle"],
+      "protect": "ALL_OTHER_FIELDS",
+      "postchecks": ["exact_delta", "no_second_edit", "native_review_required"],
+      "qualification": {"capa": null, "cre": null, "approval": null, "rollback": "DISABLE_RULE"}
+    },
+    {
+      "id": "authority.locator",
+      "version": 1,
+      "state": "OFFLINE_ONLY",
+      "match": {
+        "group": "items", "work_product": "USPEC", "check": "IQ-12",
+        "classification": "TECHNICAL", "cause": "STALE_SOURCE_LOCATOR", "field": "authority"
+      },
+      "operator": "restore_source_locator",
+      "requires": ["assigned_exact_span", "unique_bound_source", "verified_file_bytes"],
+      "writes": ["authority"],
+      "protect": "ALL_OTHER_FIELDS",
+      "postchecks": ["exact_delta", "no_second_edit", "native_review_required"],
+      "qualification": {"capa": null, "cre": null, "approval": null, "rollback": "DISABLE_RULE"}
+    },
+    {
+      "id": "authority.file-digest",
+      "version": 1,
+      "state": "OFFLINE_ONLY",
+      "match": {
+        "group": "items", "work_product": "USPEC", "check": "IQ-12",
+        "classification": "TECHNICAL", "cause": "WRONG_FULL_FILE_DIGEST", "field": "authority"
+      },
+      "operator": "restore_file_digest",
+      "requires": ["assigned_exact_span", "unique_bound_source", "verified_file_bytes", "full_file_label"],
+      "writes": ["authority"],
+      "protect": "ALL_OTHER_FIELDS",
+      "postchecks": ["exact_delta", "no_second_edit", "native_review_required"],
+      "qualification": {"capa": null, "cre": null, "approval": null, "rollback": "DISABLE_RULE"}
+    }
+  ]
+}
