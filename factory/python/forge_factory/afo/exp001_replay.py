@@ -2107,6 +2107,60 @@ def pause_reasons(base: dict, recent: dict[tuple[str, str], list[float]], memory
     return reasons
 
 
+LATENCY_EXCEPTION_DECISION = (Path(__file__).resolve().parents[4] /
+                              "evidence/egm-hierarchical-mape-k/exp001-replay/latency-exception-20261222.json")
+LATENCY_EXCEPTION_SCHEMA = "forge-c/exp001-latency-exception/1"
+
+
+def approved_latency_exception(root: Path) -> str | None:
+    """The owner decision is part of the checked-out private experiment revision.
+
+    Return the exact private receipt digest. Missing authority keeps the default
+    for other roots; the specifically approved root must have its pinned receipt.
+    Driver checkout and existing private venue checks are mandatory as before.
+    """
+    root = Path(root)
+    receipt_path = root / "run/latency-exception.json"
+    decision_path = LATENCY_EXCEPTION_DECISION
+    if not os.path.lexists(decision_path):
+        if os.path.lexists(receipt_path):
+            raise Refused("LATENCY_EXCEPTION_INVALID")
+        return None
+    try:
+        raw = _read_production(decision_path)
+        decision = json.loads(raw)
+        if canonical(decision) != raw or set(decision) != {"schema", "root", "owner_approval_ref", "decision",
+                "prior_code", "registration_sha256", "population_seal", "scope"}:
+            raise Refused("LATENCY_EXCEPTION_INVALID")
+        if decision["root"] != str(root):
+            if os.path.lexists(receipt_path):
+                raise Refused("LATENCY_EXCEPTION_INVALID")
+            return None
+        if (decision["schema"] != LATENCY_EXCEPTION_SCHEMA or decision["scope"] != "EXP001_PRODUCTION_LATENCY_ADVISORY_ONLY"
+                or not decision["owner_approval_ref"] or not decision["decision"]
+                or not re.fullmatch(r"[a-f0-9]{40}", decision["prior_code"])
+                or root.resolve(strict=True) != root or stat.S_IMODE(root.stat().st_mode) != 0o700
+                or decision_path.parents[3] != root / "code" or decision_path.resolve(strict=True) != decision_path
+                or (root / "run").resolve(strict=True) != root / "run"
+                or (root / "frozen-inputs").resolve(strict=True) != root / "frozen-inputs"):
+            raise Refused("LATENCY_EXCEPTION_INVALID")
+        receipt = immutable_record(receipt_path)
+        code = immutable_record(root / "run/code.json")["commit"]
+        expected = {"schema": LATENCY_EXCEPTION_SCHEMA, "root": str(root), "r_code": code,
+                    "decision_sha256": hashlib.sha256(raw).hexdigest()}
+        if receipt != expected or not re.fullmatch(r"[a-f0-9]{40}", code):
+            raise Refused("LATENCY_EXCEPTION_INVALID")
+        registration = _read_production(root / "run/retrospective-registration.json", immutable=True)
+        frozen = read_frozen_manifest(root, verify_objects=False)
+        if (hashlib.sha256(registration).hexdigest() != decision["registration_sha256"]
+                or frozen["seal"] != decision["population_seal"]
+                or frozen["registration_sha256"] != decision["registration_sha256"]):
+            raise Refused("LATENCY_EXCEPTION_INVALID")
+        return digest(receipt)
+    except (OSError, KeyError, TypeError, ValueError, UnicodeError) as exc:
+        raise Refused("LATENCY_EXCEPTION_INVALID", type(exc).__name__) from None
+
+
 class RetireLifetime(Exception):
     """A first confinement violation (section 5.5): the driver retires the lifetime (exit 75); no send is made."""
 
@@ -2132,6 +2186,7 @@ class PreSendGuard:
     run: object = subprocess.run
     monitor: object = None  # () -> (baseline, recent) of the production order (section 5.6)
     events: dict | None = None
+    last_latency_observation: str | None = field(default=None, init=False)
 
     def _record(self, kind: str, record: dict) -> None:
         folder = self.root / "monitor"
@@ -2198,6 +2253,34 @@ class PreSendGuard:
             reasons.append(production_pause)
         if events["max"] > before["max"]:
             reasons.append("MEMORY_MAX_EVENTS")
+        exception = approved_latency_exception(self.root)
+        if exception is not None:
+            baseline_wait = (isinstance(self.monitor, CurrentProductionMonitor)
+                             and self.monitor.latency_baseline_advisory())
+            observed_pause = getattr(self.monitor, "pause_reason", None)
+            if observed_pause != production_pause:
+                reasons = [reason for reason in reasons if reason != production_pause]
+                if observed_pause:
+                    reasons.append(observed_pause)
+                production_pause = observed_pause
+                base, recent = {}, {}
+            raw_reasons = list(reasons)
+            reasons = [reason for reason in reasons if not reason.startswith("PRODUCTION_SLOWER:")
+                       and not (baseline_wait and reason == production_pause)]
+            metrics = []
+            for key, value in sorted(base.items()):
+                last = recent.get(key, [])[-10:]
+                metrics.append({"role": key[0], "kind": key[1], "baseline_ms": value,
+                                "recent_median_ms": _median(last) if last else None, "recent_count": len(last)})
+            sample_at = getattr(self.monitor, "sample_at", None)
+            observation = {"approval_sha256": exception, "order": getattr(self.monitor, "order", None),
+                           "sample_at": sample_at.isoformat() if sample_at is not None else None,
+                           "multiplier": 1.15, "metrics": metrics, "raw_reasons": raw_reasons,
+                           "blocking_reasons": reasons, "memory_events": events}
+            observation_key = digest(observation)
+            if observation_key != self.last_latency_observation:
+                self._record("latency-advisory", observation)
+                self.last_latency_observation = observation_key
         self.events = events  # memory.events are compared with the previous check
         if reasons:
             self._record("pause", {"reasons": reasons, "memory_events": events})
@@ -3053,18 +3136,38 @@ def production_monitor(order_dir: Path, start: str, *, window_s: int = 7200, now
     def notes(since):
         out = []
         upper = clock()
-        for path in Path(order_dir).glob("tasks/*/*.visit-*.json"):
-            try:
-                if path.lstat().st_mtime < cutoff:
+        task_root = Path(order_dir) / "tasks"
+        try:
+            info = task_root.lstat()
+        except FileNotFoundError:
+            # A newly admitted order may not have created its task store yet.
+            return out
+        except OSError:
+            raise Refused("PRODUCTION_MONITOR_INCOMPLETE", task_root.name) from None
+        if not stat.S_ISDIR(info.st_mode):
+            raise Refused("PRODUCTION_MONITOR_INCOMPLETE", task_root.name)
+        try:
+            for folder in task_root.iterdir():
+                mode = folder.lstat().st_mode
+                if stat.S_ISLNK(mode):
+                    raise Refused("PRODUCTION_MONITOR_INCOMPLETE", folder.name)
+                if not stat.S_ISDIR(mode):
                     continue
-                note = json.loads(_read_production(path))
-            except (OSError, Refused, ValueError):
-                raise Refused("PRODUCTION_MONITOR_INCOMPLETE", path.name) from None
-            at = utc_instant(note.get("at")) if isinstance(note, dict) else None
-            if at is None:
-                raise Refused("PRODUCTION_MONITOR_INCOMPLETE", path.name)
-            if since <= at <= upper:
-                out.append(note)
+                for path in folder.iterdir():
+                    if not re.fullmatch(r".+\.visit-.+\.json", path.name) or path.lstat().st_mtime < cutoff:
+                        continue
+                    note = json.loads(_read_production(path))
+                    at = utc_instant(note.get("at")) if isinstance(note, dict) else None
+                    wall_ms = note.get("wall_ms") if isinstance(note, dict) else None
+                    if (at is None or note.get("role") not in ("swe3-author", "swe3-inspector")
+                            or not isinstance(note.get("task"), str) or not re.fullmatch(r"[A-Za-z0-9._-]{1,180}", note["task"])
+                            or (wall_ms is not None and (type(wall_ms) not in (int, float)
+                                or not math.isfinite(wall_ms) or wall_ms < 0))):
+                        raise Refused("PRODUCTION_MONITOR_INCOMPLETE", path.name)
+                    if since <= at <= upper:
+                        out.append(note)
+        except (OSError, ValueError, OverflowError) as exc:
+            raise Refused("PRODUCTION_MONITOR_INCOMPLETE", type(exc).__name__) from None
         return sorted(out, key=lambda note: utc_instant(note["at"]))
 
     base = baseline([note for note in notes(begin) if utc_instant(note["at"]) < start_at], "")
@@ -3081,20 +3184,16 @@ def production_monitor(order_dir: Path, start: str, *, window_s: int = 7200, now
 
 @dataclass
 class CurrentProductionMonitor:
-    """Track the lane's admitted order and collect a fresh idle baseline after a successor."""
+    """Use available production latency samples without requiring an idle collection period."""
     lane: Path
     state: Path
     now: object = field(default_factory=lambda: (lambda: datetime.now(timezone.utc)))
-    window_s: int = 7200
+    window_s: int = 7200  # maximum historical lookback, never a minimum wait
     order: str | None = None
     pause_reason: str | None = None
-    waiting_since: datetime | None = None
     sample_at: datetime | None = None
     reader: object = None
     sample: tuple = field(default_factory=lambda: ({}, {}))
-    initial: bool = True
-    collecting_baseline: bool = False
-    idle: object = field(default_factory=lambda: (lambda: True))
 
     def active_order(self):
         # The native worker's command order is authoritative; never choose a capture's historical order.
@@ -3115,53 +3214,52 @@ class CurrentProductionMonitor:
         except (OSError, Refused, ValueError, AttributeError):
             return None
 
+    def latency_baseline_advisory(self):
+        """Only a successfully observed, still active order may have absent latency samples."""
+        if self.pause_reason != "PRODUCTION_BASELINE_UNAVAILABLE" or self.sample_at is None:
+            return False
+        active = self.active_order()
+        if active and self.order and active[0] == self.order:
+            return True
+        self.pause_reason = ("PRODUCTION_ORDER_CHANGED_DURING_OBSERVATION" if active
+                             else "PRODUCTION_ORDER_UNAVAILABLE")
+        self.order = self.reader = self.sample_at = None
+        self.sample = ({}, {})
+        return False
+
     def __call__(self):
         now = self.now()
         active = self.active_order()
         if active is None:
-            self.initial = False
             self.pause_reason = "PRODUCTION_ORDER_UNAVAILABLE"
-            self.order = self.reader = self.sample_at = self.waiting_since = None
-            self.collecting_baseline = True
+            self.order = self.reader = self.sample_at = None
             self.sample = ({}, {})
             return self.sample
         order, directory = active
         if order != self.order:
             self.order, self.reader, self.sample_at = order, None, None
             self.sample = ({}, {})
-            self.collecting_baseline = not self.initial
-            self.waiting_since = None
-            self.initial = False
-        if self.collecting_baseline:
-            if not self.idle():
-                self.waiting_since = None
-            elif self.waiting_since is None:
-                self.waiting_since = now
-            if (self.waiting_since is None
-                    or (now - self.waiting_since).total_seconds() < self.window_s):
-                self.pause_reason = "PRODUCTION_SUCCESSOR_REBASELINE"
-                return self.sample
-            self.collecting_baseline = False
+        due = self.sample_at is None or (now - self.sample_at).total_seconds() >= MONITOR_INTERVAL_S
         try:
-            if self.reader is None:
+            # Always validate available visit records before an empty baseline can be advisory.
+            # Rebuild an empty baseline on the next sample, using newly completed native visits.
+            if self.reader is None or (due and not self.sample[0]):
                 self.reader = production_monitor(directory, now.isoformat().replace("+00:00", "Z"),
                                                  window_s=self.window_s, now=self.now)
-                self.waiting_since = None
-            if self.sample_at is None or (now - self.sample_at).total_seconds() >= MONITOR_INTERVAL_S:
+            if due:
                 self.sample = self.reader()
                 self.sample_at = now
         except Refused:
-            self.sample_at = None
+            self.reader = self.sample_at = None
             self.sample = ({}, {})
             self.pause_reason = "PRODUCTION_MONITOR_INCOMPLETE"
             return self.sample
-        if not self.sample[0]:
-            self.reader = self.sample_at = None
-            self.collecting_baseline = True
-            self.waiting_since = now if self.idle() else None
-            self.pause_reason = "PRODUCTION_BASELINE_UNAVAILABLE"
+        if self.active_order() != active:
+            self.order = self.reader = self.sample_at = None
+            self.sample = ({}, {})
+            self.pause_reason = "PRODUCTION_ORDER_CHANGED_DURING_OBSERVATION"
         else:
-            self.pause_reason = None
+            self.pause_reason = None if self.sample[0] else "PRODUCTION_BASELINE_UNAVAILABLE"
         return self.sample
 
 
@@ -3180,6 +3278,38 @@ class Pacer:
     sample_error: Exception | None = None
     work_inflight: bool = False
     loading: bool = False
+
+    def __post_init__(self):
+        root = getattr(self.guard, "root", None)
+        if root is None:
+            return  # pure in-memory fixture guard; native PreSendGuard requires a private root
+        folder = Path(root) / "monitor"
+        if not folder.is_dir():
+            return
+        advisory = approved_latency_exception(Path(root)) is not None
+        last_hard_pause = last_resume = None
+        for path in folder.glob("pause-*.json"):
+            record = immutable_record(path)
+            at = utc_instant(record.get("at"))
+            reasons = record.get("reasons")
+            if at is None or not isinstance(reasons, list) or not reasons or not all(isinstance(reason, str) for reason in reasons):
+                raise Refused("PACING_HISTORY_INVALID", path.name)
+            hard = [reason for reason in reasons if not (advisory and (
+                reason.startswith("PRODUCTION_SLOWER:") or reason in (
+                    "PRODUCTION_SUCCESSOR_REBASELINE", "PRODUCTION_BASELINE_UNAVAILABLE")))]
+            if hard and (last_hard_pause is None or at > last_hard_pause):
+                last_hard_pause = at
+        for path in folder.glob("resume-*.json"):
+            at = utc_instant(immutable_record(path).get("at"))
+            if at is None:
+                raise Refused("PACING_HISTORY_INVALID", path.name)
+            if last_resume is None or at > last_resume:
+                last_resume = at
+        if last_hard_pause is not None and (last_resume is None or last_hard_pause >= last_resume):
+            # A process-local monotonic clock cannot prove an earlier lifetime was quiet.
+            # Start the existing quiet interval again after unresolved physical/availability holds.
+            self.paused_since = self.clock()
+            self.clear_since = None
 
     def sample(self) -> None:
         record = {"memory_events": self.guard.memory_events()}
@@ -3482,6 +3612,193 @@ def snapshot_scoring_sources(root: Path, order: str, revision: str, state: Path,
     return source_record
 
 
+
+def contract_checkpoint_receipt(native: dict, order_record: dict, unit: dict, operation: str, name: str) -> dict:
+    """Use the original sealed native cell envelope for this operation."""
+    from ..lrtx.swe2_acceptance import identity as native_identity
+
+    uid = unit["id"]
+    if not isinstance(native, dict) or not isinstance(native.get("evidence"), dict):
+        raise Refused("SCORING_INPUT_DESIGN_CHANGED", uid)
+    if operation not in {row["operation"] for row in unit["operations"]}:
+        raise Refused("SCORING_INPUT_DESIGN_CHANGED", uid)
+    if name == f"unit-{uid}-contracts.json":
+        scope, step = uid, "contracts"
+        receipt = native.get("evidence", {}).get(operation)
+    elif name == f"unit-{uid}-{operation}-operation-contract.json":
+        scope, step = f"{uid}-{operation}", "operation-contract"
+        receipt = native.get("evidence")
+    else:
+        raise Refused("SCORING_INPUT_DESIGN_CHANGED", uid)
+    if (native.get("order") != order_record["order_sha256"] or native.get("scope") != scope
+            or native.get("step") != step or native.get("sha256") != native_identity(
+                {key: value for key, value in native.items() if key != "sha256"}) or not isinstance(receipt, dict)):
+        raise Refused("SCORING_INPUT_DESIGN_CHANGED", uid)
+    return receipt
+
+
+def historical_contract(root: Path, order: str, order_dir: Path, order_record: dict, unit: dict, operation: str):
+    """Prefer the aggregate, then the original per-operation checkpoint if absent."""
+    uid = unit["id"]
+    for name in (f"unit-{uid}-contracts.json", f"unit-{uid}-{operation}-operation-contract.json"):
+        source = order_dir / "stages" / name
+        copy = root / "m0/inputs" / order / name
+        try:
+            copy.lstat()
+            copied = True
+        except FileNotFoundError:
+            copied = False
+        except OSError as exc:
+            raise Refused("SCORING_INPUT_READ_FAILED", name) from exc
+        if not copied:
+            try:
+                source.lstat()
+            except FileNotFoundError:
+                continue
+            except OSError as exc:
+                raise Refused("SCORING_INPUT_READ_FAILED", name) from exc
+        raw = _read_production(copy if copied else source, SCORER_FILE_LIMIT, immutable=copied)
+        try:
+            native = json.loads(raw)
+        except (ValueError, UnicodeError) as exc:
+            raise Refused("SCORING_INPUT_DESIGN_CHANGED", name) from exc
+        receipt = contract_checkpoint_receipt(native, order_record, unit, operation, name)
+        sha = immutable_bytes(copy, raw) if not copied else hashlib.sha256(raw).hexdigest()
+        return receipt, {"source": str(source), "copy": copy.relative_to(root).as_posix(), "sha256": sha}
+    raise Refused("SCORING_INPUT_DESIGN_MISSING", operation)
+
+
+def replay_profile_semantic_sha(root: Path) -> str:
+    import yaml
+
+    profile = yaml.safe_load(_read_production(root / "code/config/factory/profiles/cpu.yaml"))
+    managed = profile["managed_compute"]
+    if managed["default_root"] != str(root):
+        raise Refused("M0_REUSE_PROFILE_CHANGED")
+    del managed["default_root"]
+    return digest(profile)
+
+
+M0_REUSE_APPROVED = (Path(__file__).resolve().parents[4] /
+                     "evidence/egm-hierarchical-mape-k/exp001-replay/original-m0-inventory-20261222.json")
+
+
+def m0_reuse_inventory(root: Path, order: str, frozen_seal: str, registration: dict | None,
+                       source: dict, stub: dict):
+    path = root / "run/m0-reuse.json"
+    if not os.path.lexists(path):
+        return None
+    record = immutable_record(path, SCORER_FILE_LIMIT)
+    reviewed_raw = _read_production(M0_REUSE_APPROVED, SCORER_FILE_LIMIT)
+    reviewed = json.loads(reviewed_raw)
+    fields = {"schema", "prior_root", "prior_code", "prior_outcome_sha256", "prior_profile_sha256", "prior_result_sha256",
+              "frozen_seal", "registration_sha256", "runtime_sha256", "interpreters_sha256",
+              "profile_semantic_sha256", "count", "orders"}
+    if (canonical(reviewed) != reviewed_raw or set(reviewed) != fields
+            or reviewed["schema"] != "forge-c/exp001-original-m0-inventory/1"):
+        raise Refused("M0_REUSE_BINDING_CHANGED")
+    decision = json.loads(_read_production(LATENCY_EXCEPTION_DECISION))
+    code = immutable_record(root / "run/code.json")["commit"]
+    runtime = sha256_file(root / "run/compute-runtime.json")
+    interpreters = digest(immutable_record(root / "run/interpreters.json"))
+    prior = immutable_record(root / "prior-m0/stage-outcome.json")
+    prior_result = immutable_record(root / "prior-m0/result.json", SCORER_FILE_LIMIT)
+    expected = {**reviewed, "schema": "forge-c/exp001-m0-reuse/1", "root": str(root), "r_code": code,
+                "approval_sha256": hashlib.sha256(reviewed_raw).hexdigest()}
+    if (not registration or record != expected or decision["root"] != str(root)
+            or reviewed["prior_code"] != decision["prior_code"]
+            or reviewed["frozen_seal"] != frozen_seal or reviewed["registration_sha256"] != digest(registration)
+            or reviewed["runtime_sha256"] != runtime or reviewed["interpreters_sha256"] != interpreters
+            or reviewed["profile_semantic_sha256"] != replay_profile_semantic_sha(root)
+            or prior.get("code_commit") != reviewed["prior_code"] or prior.get("stage") != "m0"
+            or prior.get("outcome", {}).get("state") != "INCOMPLETE" or prior.get("runtime_sha256") != runtime
+            or prior.get("profile_sha256") != reviewed["prior_profile_sha256"]
+            or digest(prior) != reviewed["prior_outcome_sha256"] or digest(prior_result) != reviewed["prior_result_sha256"]):
+        raise Refused("M0_REUSE_BINDING_CHANGED")
+    expected_paths = {f"{wo}/{sha}.json" for wo, row in reviewed["orders"].items() for sha in row["items"]}
+    imported = root / "prior-m0"
+    actual_paths = {p.relative_to(imported).as_posix() for p in imported.glob("WO-*/*.json")}
+    if len(expected_paths) != reviewed["count"] or expected_paths != actual_paths:
+        raise Refused("M0_REUSE_INVENTORY_CHANGED")
+    for wo, inventory in reviewed["orders"].items():
+        for sha, row in inventory["items"].items():
+            item = immutable_record(imported / wo / f"{sha}.json", MAX_CAPTURE)
+            if digest(item) != row["item_sha256"]:
+                raise Refused("M0_REUSE_ITEM_CHANGED", sha)
+    approved = reviewed["orders"].get(order)
+    if approved is None:
+        return None
+    if approved["source_sha256"] != digest(source) or approved["stub_sha256"] != digest(stub):
+        raise Refused("M0_REUSE_BINDING_CHANGED", order)
+    return {"binding": digest(record), "approval_sha256": expected["approval_sha256"], "items": approved["items"]}
+
+
+def reused_m0_item(root: Path, order: str, row: dict, capture: dict, note: dict, design_file: Path,
+                   checkpoint: dict, reuse: dict | None):
+    if reuse is None or row["capture_sha256"] not in reuse["items"]:
+        return None
+    sha = row["capture_sha256"]
+    expected = reuse["items"][sha]
+    path = root / "prior-m0" / order / f"{sha}.json"
+    item = immutable_record(path, MAX_CAPTURE)
+    if (digest(item) != expected["item_sha256"] or
+            sha256_file(design_file) != expected["design_sha256"] or checkpoint["sha256"] != expected["checkpoint_sha256"]
+            or item.get("schema") != M0_SCHEMA or any(item.get(k) != row[k] for k in ("capture_sha256", "file", "op"))
+            or item.get("r1_verified") is not True or item.get("r6_verified") is not True
+            or item.get("note_sha256") != digest(note)
+            or item.get("answer_only_text_sha256") != hashlib.sha256((capture.get("reply") or {}).get("text", "").encode()).hexdigest()
+            or item.get("code") not in ("ELIGIBLE", "INSPECTION_UNREBUILDABLE", "INSPECTION_TARGET_ABSENT")):
+        raise Refused("M0_REUSE_ITEM_CHANGED", sha)
+    import base64
+    try:
+        variant = base64.b64decode(item["variant_body_b64"], validate=True)
+        if (hashlib.sha256(variant).hexdigest() != item["variant_body_sha256"]
+                or type(item["measured_input"]) is not int or item["measured_input"] < 0
+                or not isinstance(item["span_c"], list) or not isinstance(item["span_v"], list)):
+            raise Refused("M0_REUSE_ITEM_CHANGED", sha)
+        if item["code"] == "ELIGIBLE" and (type(item["answer_only_tokens"]) is not int
+                or item["answer_only_tokens"] < 0 or type(item["h9"]["measured_input"]) is not int
+                or not _HEX64.fullmatch(item["h9"]["capture_sha256"])):
+            raise Refused("M0_REUSE_ITEM_CHANGED", sha)
+    except (ValueError, TypeError, KeyError) as exc:
+        raise Refused("M0_REUSE_ITEM_CHANGED", sha) from exc
+    immutable_json(root / "m0-reuse-records" / order / f"{sha}.json",
+                   {"binding": reuse["binding"], "capture_sha256": sha, "item_sha256": digest(item),
+                    "design_sha256": expected["design_sha256"], "checkpoint_sha256": checkpoint["sha256"]})
+    return item
+
+
+def require_m0_reuse_declaration(root: Path, order: str, record: dict) -> bool:
+    path = root / "run/m0-reuse.json"
+    declared = "reuse_evidence" in record or any((root / "m0-reuse-records" / order).glob("*.json"))
+    present = os.path.lexists(path)
+    if declared and not present:
+        raise Refused("M0_REUSE_INVENTORY_CHANGED", order)
+    return present
+
+
+def verify_m0_reuse_exit(root: Path, order: str, reuse: dict, scoring_sha: str) -> dict:
+    binding = read_scoring_inputs(root, order, scoring_sha)["binding"]
+    folder = root / "m0-reuse-records" / order
+    paths = {path.stem: path for path in folder.glob("*.json")}
+    if set(paths) != set(reuse["items"]):
+        raise Refused("M0_REUSE_INVENTORY_CHANGED", order)
+    proofs = {}
+    for sha, expected in reuse["items"].items():
+        proof = immutable_record(paths[sha])
+        item = immutable_record(root / "m0" / order / f"{sha}.json", MAX_CAPTURE)
+        operation = item["op"]
+        design = binding["designs"].get(operation)
+        checkpoint = binding["checkpoints"].get(operation, {})
+        if (proof != {"binding": reuse["binding"], "capture_sha256": sha, **expected}
+                or digest(item) != expected["item_sha256"] or design is None
+                or binding["files"].get(design) != expected["design_sha256"]
+                or checkpoint.get("sha256") != expected["checkpoint_sha256"]):
+            raise Refused("M0_REUSE_ITEM_CHANGED", sha)
+        proofs[sha] = digest(proof)
+    return {"approval_sha256": reuse["approval_sha256"], "binding": reuse["binding"], "proofs": proofs}
+
+
 def bind_scoring_inputs(root: Path, order: str, source: dict, stub: dict, designs: dict, checkpoints: dict | None = None) -> str:
     base = root / "scoring-inputs" / order
     if not designs:
@@ -3546,6 +3863,9 @@ def read_scoring_inputs(root: Path, order: str, expected: str) -> dict:
     checkpoints = binding["checkpoints"]
     if _STAGE_ACTIVE and set(checkpoints) != set(binding["designs"]):
         raise Refused("SCORING_INPUT_BINDING_CHANGED", "checkpoint inventory")
+    order_dir = scorer_path(base / "workorders", source["order_dir"])
+    order_record = _read_json(order_dir / "order.json", SCORER_FILE_LIMIT) if checkpoints else None
+    units = {row["operation"]: unit for unit in order_record["units"] for row in unit["operations"]} if order_record else {}
     for operation, record in checkpoints.items():
         copy = record["copy"]
         if (binding["files"].get(copy) != record["sha256"] or not Path(record["source"]).is_absolute()
@@ -3553,7 +3873,7 @@ def read_scoring_inputs(root: Path, order: str, expected: str) -> dict:
             raise Refused("SCORING_INPUT_BINDING_CHANGED", "checkpoint provenance")
         native = json.loads(_read_production(scorer_path(root, copy), SCORER_FILE_LIMIT, immutable=True))
         projected = json.loads(_read_production(scorer_path(root, binding["designs"][operation]), SCORER_FILE_LIMIT, immutable=True))
-        if native["evidence"][operation] != projected:
+        if operation not in units or contract_checkpoint_receipt(native, order_record, units[operation], operation, Path(copy).name) != projected:
             raise Refused("SCORING_INPUT_BINDING_CHANGED", "checkpoint projection")
     return {"source": source, "binding": binding, "order_dir": scorer_path(base / "workorders", source["order_dir"]),
             "architecture": scorer_path(base / "workorders", source["architecture"])}
@@ -3641,6 +3961,7 @@ def run_m0(root: Path, order: str, *, lane: Path, state: Path, rp_py: str, varia
             order_dir = scorer_path(mirror, source["order_dir"])
             architecture = scorer_path(mirror, source["architecture"])
         order_record = _read_json(order_dir / "order.json")
+        reuse = m0_reuse_inventory(root, order, frozen_seal, registration, source, stub) if _STAGE_ACTIVE else None
         designs, checkpoints = {}, {}
         by_capture = dict(captures)
         targets = h9_targets(captures, t0, expected_order=order if registration is not None else None)
@@ -3670,31 +3991,34 @@ def run_m0(root: Path, order: str, *, lane: Path, state: Path, rp_py: str, varia
             capture = json.loads(by_capture[row["file"]])
             note, = linked_notes(capture, notes[capture["task"]])
             unit = next(u for u in order_record["units"] if any(r["operation"] == row["op"] for r in u["operations"]))
-            checkpoint_path = original_order_dir / "stages" / f"unit-{unit['id']}-contracts.json"
+            item = None
             if _STAGE_ACTIVE:
-                copy = root / "m0/inputs" / order / checkpoint_path.name
-                raw = _read_production(copy if copy.is_file() else checkpoint_path, SCORER_FILE_LIMIT, immutable=copy.is_file())
-                sha = immutable_bytes(copy, raw)
-                contracts = json.loads(raw)
-                checkpoints[row["op"]] = {"source": str(checkpoint_path), "copy": copy.relative_to(root).as_posix(), "sha256": sha}
+                try:
+                    contract, checkpoint = historical_contract(root, order, original_order_dir, order_record, unit, row["op"])
+                except Refused as exc:
+                    if exc.code != "SCORING_INPUT_DESIGN_MISSING":
+                        raise
+                    item = {"schema": M0_SCHEMA, "capture_sha256": row["capture_sha256"], "file": row["file"],
+                            "op": row["op"], "code": "BUNDLE_UNREBUILDABLE", "reason": exc.code}
+                else:
+                    checkpoints[row["op"]] = checkpoint
             else:
-                contracts = _read_json(checkpoint_path, SCORER_FILE_LIMIT)
-            if _STAGE_ACTIVE:
-                from ..lrtx.swe2_acceptance import identity as native_identity
-                if (contracts.get("order") != order_record["order_sha256"] or contracts.get("scope") != unit["id"]
-                        or contracts.get("step") != "contracts" or contracts.get("sha256") != native_identity(
-                            {key: value for key, value in contracts.items() if key != "sha256"})):
-                    raise Refused("SCORING_INPUT_DESIGN_CHANGED", unit["id"])
-            design_file = root / "m0/inputs" / order / f"design-{row['op']}.json"
-            immutable_json(design_file, contracts["evidence"][row["op"]])
-            designs[row["op"]] = design_file
-            job = {"order_dir": str(order_dir), "design_receipt": str(design_file), "unit": unit, "op": row["op"],
-                   "workspace": str(root / "rp-ws" / order), "run": str(root / "rp-runs/m0" / row["capture_sha256"][:16]),
-                   "guided": order_record.get("acceptance_evidence_version") == 1}
-            if source is not None:
-                job.update(architecture=str(architecture), denied_reads=[str(lane), str(state)])
-        item = m0_item(row, capture, note, harness=run, job=job, rv="rv" if "rv" in clones else None,
-                       targets=targets.get(row["op"], ()), fit=fit, answer_tokens=answer_tokens, work=work)
+                checkpoint_path = original_order_dir / "stages" / f"unit-{unit['id']}-contracts.json"
+                contract = _read_json(checkpoint_path, SCORER_FILE_LIMIT)["evidence"][row["op"]]
+            if item is None:
+                design_file = root / "m0/inputs" / order / f"design-{row['op']}.json"
+                immutable_json(design_file, contract)
+                designs[row["op"]] = design_file
+                job = {"order_dir": str(order_dir), "design_receipt": str(design_file), "unit": unit, "op": row["op"],
+                       "workspace": str(root / "rp-ws" / order), "run": str(root / "rp-runs/m0" / row["capture_sha256"][:16]),
+                       "guided": order_record.get("acceptance_evidence_version") == 1}
+                if source is not None:
+                    job.update(architecture=str(architecture), denied_reads=[str(lane), str(state)])
+                if reuse is not None:
+                    item = reused_m0_item(root, order, row, capture, note, design_file, checkpoints[row["op"]], reuse)
+        if item is None:
+            item = m0_item(row, capture, note, harness=run, job=job, rv="rv" if "rv" in clones else None,
+                           targets=targets.get(row["op"], ()), fit=fit, answer_tokens=answer_tokens, work=work)
         with work():
             if first and require_preseal:
                 # EXP-D19 applies to the designated r24 control; another order's failed item is local.
@@ -3715,6 +4039,8 @@ def run_m0(root: Path, order: str, *, lane: Path, state: Path, rp_py: str, varia
         record["population"] = [{key: row[key] for key in ("capture_sha256", "file", "code")} for row in rows]
         if source is not None and designs:
             record["scoring_inputs_sha256"] = bind_scoring_inputs(root, order, source, stub, designs, checkpoints)
+        if reuse is not None:
+            record["reuse_evidence"] = verify_m0_reuse_exit(root, order, reuse, record["scoring_inputs_sha256"])
         immutable_json(root / "m0" / f"{order}.json", record)
         return record
 
@@ -3866,6 +4192,17 @@ def reconcile_m0_population(root: Path, frozen: dict, registration: dict | None)
         if registration is not None and not record["chain"].get("code") and (
                 registration["revisions"][order] != {"rp": record["chain"].get("revision"), "rv": record.get("rv")}):
             raise Refused("SEAL_M0_BINDING_CHANGED", order)
+        if require_m0_reuse_declaration(root, order, record):
+            approved = json.loads(_read_production(M0_REUSE_APPROVED, SCORER_FILE_LIMIT))
+            if order in approved["orders"]:
+                scoring_root = root / "scoring-inputs" / order
+                source = immutable_record(scoring_root / "source.json", SCORER_FILE_LIMIT)
+                stub = immutable_record(root / "rp-ws" / f"{order}.stub.json", MAX_RECORD)
+                reuse = m0_reuse_inventory(root, order, frozen["seal"], registration, source, stub)
+                if reuse is None or record.get("reuse_evidence") != verify_m0_reuse_exit(root, order, reuse, record["scoring_inputs_sha256"]):
+                    raise Refused("M0_REUSE_INVENTORY_CHANGED", order)
+            elif "reuse_evidence" in record:
+                raise Refused("M0_REUSE_INVENTORY_CHANGED", order)
         records[order] = record
         input_rows[order] = (original, notes, h9_targets(captures, cutoff, expected_order=expected_order))
     return records, input_rows, m0_items
@@ -4161,11 +4498,10 @@ async def _m0_async(root: Path, k: int, config: dict) -> None:
     workers = replay_workers(root)
     clients = replay_clients(workers)
     # A retired/relaunched lifetime has no proof that its predecessor's idle window remained uninterrupted.
-    monitor = CurrentProductionMonitor(Path(config["lane"]), Path(config["state"]), initial=k == 1)
+    monitor = CurrentProductionMonitor(Path(config["lane"]), Path(config["state"]))
     guard = PreSendGuard(root, pids=lambda: [os.getpid(), *(proc.pid for proc in workers.processes.values())],
                          cgroup=unit_cgroup(), monitor=monitor)
     pacer = Pacer(guard)
-    monitor.idle = lambda: not pacer.work_inflight
     loop = asyncio.get_running_loop()
     guard.pre_start()
     await asyncio.to_thread(pacer.wait)
@@ -4330,11 +4666,10 @@ async def _seal_async(root: Path, k: int, config: dict) -> None:
                    {"lifetime": k, "interpreters_sha256": digest(interpreters)})
     workers = replay_workers(root)
     clients = replay_clients(workers)
-    monitor = CurrentProductionMonitor(Path(config["lane"]), Path(config["state"]), initial=k == 1)
+    monitor = CurrentProductionMonitor(Path(config["lane"]), Path(config["state"]))
     guard = PreSendGuard(root, pids=lambda: [os.getpid(), *(proc.pid for proc in workers.processes.values())],
                          cgroup=unit_cgroup(), monitor=monitor)
     pacer = Pacer(guard)
-    monitor.idle = lambda: not pacer.work_inflight
     loop = asyncio.get_running_loop()
     guard.pre_start()
     await asyncio.to_thread(pacer.wait)
@@ -4610,11 +4945,10 @@ async def _stage_a_async(root: Path, k: int, config: dict) -> None:
                    {"lifetime": k, "interpreters_sha256": digest(interpreters)})
     workers = replay_workers(root)
     clients = replay_clients(workers)
-    monitor = CurrentProductionMonitor(Path(config["lane"]), Path(config["state"]), initial=k == 1)
+    monitor = CurrentProductionMonitor(Path(config["lane"]), Path(config["state"]))
     guard = PreSendGuard(root, pids=lambda: [os.getpid(), *(proc.pid for proc in workers.processes.values())],
                          cgroup=unit_cgroup(), monitor=monitor)
     pacer = Pacer(guard)
-    monitor.idle = lambda: not pacer.work_inflight
     guard.pre_start()
     await asyncio.to_thread(pacer.wait)
     done = asyncio.Event()
@@ -4918,11 +5252,10 @@ async def _stage_b_async(root: Path, k: int, config: dict) -> None:
                    {"lifetime": k, "interpreters_sha256": digest(interpreters)})
     workers = replay_workers(root)
     clients = replay_clients(workers)
-    monitor = CurrentProductionMonitor(Path(config["lane"]), Path(config["state"]), initial=k == 1)
+    monitor = CurrentProductionMonitor(Path(config["lane"]), Path(config["state"]))
     guard = PreSendGuard(root, pids=lambda: [os.getpid(), *(proc.pid for proc in workers.processes.values())],
                          cgroup=unit_cgroup(), monitor=monitor)
     pacer = Pacer(guard)
-    monitor.idle = lambda: not pacer.work_inflight
     guard.pre_start()
     await asyncio.to_thread(pacer.wait)
     scorer = ReplayScorer(root, manifest, config, pacer)

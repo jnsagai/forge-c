@@ -632,10 +632,9 @@ def test_production_monitor_tracks_current_order_and_rebaselines_successor(tmp_p
     immutable_json(old / "offline_gap.json", {})
     assert monitor() == ({}, {}) and monitor.pause_reason == "PRODUCTION_ORDER_UNAVAILABLE"
     order(28, now[0] + timedelta(minutes=10), 2000)
-    assert monitor() == ({}, {}) and monitor.pause_reason == "PRODUCTION_SUCCESSOR_REBASELINE"
-    now[0] += timedelta(hours=1, minutes=59)
-    assert monitor() == ({}, {}) and monitor.pause_reason == "PRODUCTION_SUCCESSOR_REBASELINE"
-    now[0] += timedelta(minutes=1)
+    assert monitor.pause_reason == "PRODUCTION_ORDER_UNAVAILABLE"
+    assert monitor()[0] == {} and monitor.pause_reason == "PRODUCTION_BASELINE_UNAVAILABLE"
+    now[0] += timedelta(minutes=16)
     base, recent = monitor()
     assert monitor.order == "WO-FIXTURE-28" and list(base.values()) == [2000]
     assert not recent and monitor.pause_reason is None
@@ -688,13 +687,12 @@ def test_periodic_pressure_latches_quiet_period_without_a_send(tmp_path):
     assert pacer.ready() is True
 
 
-def test_rebaseline_waits_for_inflight_work_and_relaunched_lifetime(tmp_path):
+def test_relaunched_monitor_uses_available_successor_samples_without_waiting(tmp_path):
     from datetime import UTC, datetime, timedelta
 
     lane, state = tmp_path / "lane", tmp_path / "state"
     now = [datetime(2026, 12, 20, 12, tzinfo=UTC)]
-    idle = [False]
-    mon = X.CurrentProductionMonitor(lane, state, now=lambda: now[0], idle=lambda: idle[0], initial=False)
+    mon = X.CurrentProductionMonitor(lane, state, now=lambda: now[0])
 
     def publish(n):
         order = f"WO-FIXTURE-{n}"
@@ -703,16 +701,20 @@ def test_rebaseline_waits_for_inflight_work_and_relaunched_lifetime(tmp_path):
         immutable_json(directory / "status.json", {"work_order": order, "state": "RUNNING"})
         return directory
 
-    publish(28)
-    assert mon() == ({}, {}) and mon.waiting_since is None
-    now[0] += timedelta(hours=2)
-    assert mon() == ({}, {}) and mon.waiting_since is None
-    idle[0] = True
-    assert mon() == ({}, {}) and mon.waiting_since == now[0]
-    now[0] += timedelta(hours=1, minutes=59)
-    assert mon() == ({}, {}) and mon.pause_reason == "PRODUCTION_SUCCESSOR_REBASELINE"
+    directory = publish(28)
+    assert mon() == ({}, {}) and mon.pause_reason == "PRODUCTION_BASELINE_UNAVAILABLE"
+    for i in range(5):
+        at = now[0] + timedelta(minutes=i + 1)
+        immutable_json(directory / "tasks" / f"task{i}" / f"x.visit-{i}.json",
+                       {"at": at.isoformat().replace("+00:00", "Z"), "role": "swe3-author",
+                        "task": f"propose-uspec-Op{i}", "wall_ms": 1000})
+    now[0] += timedelta(minutes=11)
+    base, _ = mon()
+    assert list(base.values()) == [1000] and mon.pause_reason is None
+    relaunched = X.CurrentProductionMonitor(lane, state, now=lambda: now[0])
+    assert relaunched()[0] == base and relaunched.pause_reason is None
     publish(29)
-    assert mon() == ({}, {}) and mon.waiting_since == now[0]
+    assert relaunched() == ({}, {}) and relaunched.pause_reason == "PRODUCTION_BASELINE_UNAVAILABLE"
 
 
 def test_monitor_unreadable_note_and_malformed_native_status_pause(tmp_path):
