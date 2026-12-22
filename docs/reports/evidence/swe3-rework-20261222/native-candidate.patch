@@ -1,0 +1,2738 @@
+diff --git a/factory/python/forge_factory/lrtx/swe3_batch_rework.py b/factory/python/forge_factory/lrtx/swe3_batch_rework.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..b22b674387159ca68d1871687659b859c6095f14
+--- /dev/null
++++ b/factory/python/forge_factory/lrtx/swe3_batch_rework.py
+@@ -0,0 +1,742 @@
++"""Bounded provisional item corrections and a single native integrated comparison."""
++
++from collections import Counter
++from pathlib import Path
++from tempfile import TemporaryDirectory
++import shutil
++from uuid import uuid4
++
++from ..common import sha256_file
++from ..inspection import native_process_acceptance as native
++from . import swe3_disposition as gate
++from . import swe3_early_rejection as early
++from . import swe3_review as review
++from . import swe3_tasks as tasks
++from . import swe3_verification as verification
++from .swe2_acceptance import identity, read
++from .swe3_sources import open_sources
++
++SCHEMA = "forge-c/swe3-batch-rework/1"
++KIND = "BOUNDED_SPECIFICATION_BATCH"
++LIMIT = 4
++INTERFACE = "workproducts/SWE.3/operation_interfaces.json"
++ACCEPTED = {"PASS", "JUSTIFIED"}
++ACTIONS = {"USPEC", "SPLIT_USPEC"}
++PRODUCT = "workproducts/SWE.3/"
++DERIVATIVES = {
++    "code_trace_map.json", "detailed_design.md", "operation_interfaces.json", "unit_specifications.md",
++    "traceability/forward.csv", "traceability/reverse.csv", "verification/code-trace.json",
++    "verification/defensive-c.json", "verification/hardware-conformance.json",
++    "verification/prior-vendor-naming-dispositions.json", "verification/reqif.json",
++    "verification/resource-estimates.json", "verification/st-guideline.json",
++    "verification/target-compilation.json", "verification/unit-specification-baselines.json",
++    "verification/vendor-checks.json",
++}
++
++
++def sealed(body):
++    return {**body, "sha256": identity(body)}
++
++
++def save_once(path, record):
++    if path.is_symlink():
++        raise ValueError("SWE3_BATCH_PROOF_PATH_INVALID")
++    if path.exists():
++        if read(path) != record:
++            raise ValueError("SWE3_BATCH_RECORD_CHANGED:" + path.name)
++    else:
++        tasks.save(path, record)
++    return record
++
++
++def checked(path, root):
++    if path.is_symlink() or not path.resolve().is_relative_to(root.resolve()):
++        raise ValueError("SWE3_BATCH_PROOF_PATH_INVALID")
++    value = read(path)
++    if not isinstance(value, dict) or sealed({k: v for k, v in value.items() if k != "sha256"}) != value:
++        raise ValueError("SWE3_BATCH_RECORD_UNSEALED:" + path.name)
++    return value
++
++
++def select_targets(current, catalog, primary):
++    """Use native mandatory ordering and one operation per component in a common unit."""
++    gaps = {row["finding_id"]: row for row in current["findings"]}
++    holds = set(current["holds"])
++    first = gaps[primary]
++    if primary not in holds or first["group"] != "items":
++        return []
++    item = catalog["items"][first["scope_id"]]
++    selected, operations = [primary], {item["operation"]}
++    for key in sorted(holds & gaps.keys()):
++        row = gaps[key]
++        if row["group"] != "items" or key == primary:
++            continue
++        candidate = catalog["items"][row["scope_id"]]
++        if candidate["unit"] != item["unit"] or candidate["operation"] in operations:
++            continue
++        selected.append(key)
++        operations.add(candidate["operation"])
++        if len(selected) == LIMIT:
++            break
++    return selected if len(selected) >= 2 else []
++
++
++def catalog_delta(before, after, targets):
++    """Return exact changed item values, with all unrelated catalog rows fixed."""
++    from . import swe3_rework as rework
++
++    if before["operations"] != after["operations"] or before["views"] != after["views"]:
++        raise ValueError("SWE3_BATCH_PROTECTED_DESIGN_CHANGED")
++    derivative_keys = {"items", "spec_sha256"}
++    if {k: v for k, v in before.items() if k not in derivative_keys} != {k: v for k, v in after.items() if k not in derivative_keys}:
++        raise ValueError("SWE3_BATCH_PROTECTED_CATALOG_CHANGED")
++    if not set(before["items"]) <= set(after["items"]):
++        raise ValueError("SWE3_BATCH_EXISTING_ITEM_REMOVED")
++    changes = rework.semantic_changes(before, after)["items"]
++    operations = {before["items"][target]["operation"]: target for target in targets}
++    if len(operations) != len(targets) or not set(targets) <= set(changes):
++        raise ValueError("SWE3_BATCH_TARGET_SCOPE_CHANGED")
++    for name in changes:
++        item = after["items"][name]
++        target = operations.get(item["operation"])
++        if (target is None or item["unit"] != before["items"][target]["unit"]
++                or name in before["items"] and name != target):
++            raise ValueError("SWE3_BATCH_PROTECTED_ITEM_CHANGED:" + name)
++    return {name: after["items"][name] for name in changes}
++
++
++def verified_catalog(snapshot, manifest):
++    catalog = read(snapshot / INTERFACE)
++    if catalog.get("spec_sha256") != manifest["files"].get(PRODUCT + "unit_specifications.md"):
++        raise ValueError("SWE3_BATCH_SPECIFICATION_DOCUMENT_UNBOUND")
++    return catalog
++
++
++def protected_files(old, new, unit):
++    permitted = {PRODUCT + name for name in DERIVATIVES}
++    permitted.add(PRODUCT + f"unit_specifications/{unit}.reqif")
++    changed = {path for path in old.keys() | new.keys() if old.get(path) != new.get(path)}
++    if changed - permitted:
++        raise ValueError("SWE3_BATCH_PROTECTED_FILE_CHANGED:" + sorted(changed - permitted)[0])
++
++
++def item_review_passes(before, after, target, check_ids):
++    if any(set(rows) != check_ids for rows in after.values()) or not set(before) <= set(after):
++        raise ValueError("SWE3_BATCH_LOCAL_REVIEW_INCOMPLETE")
++    old_findings = {(item, check) for item, rows in before.items() for check, row in rows.items()
++                    if row["status"] == "FINDING"}
++    new_findings = {(item, check) for item, rows in after.items() for check, row in rows.items()
++                    if row["status"] == "FINDING"}
++    item, criterion = target.split("/")[1:]
++    if (item, criterion) not in old_findings:
++        raise ValueError("SWE3_BATCH_TARGET_NOT_OPEN")
++    if any(row["status"] not in ACCEPTED | {"FINDING"} for rows in after.values() for row in rows.values()):
++        raise ValueError("SWE3_BATCH_INVALID_LOCAL_VERDICT")
++    return not new_findings - old_findings and (item, criterion) not in new_findings
++
++
++def parent_inputs(base, order, state):
++    snapshot = base / "baselines" / state["baseline"]
++    manifest = gate.verify_baseline(snapshot, order)
++    construction = early.stage_evidence(base, order, "construction")
++    catalog = verified_catalog(snapshot, manifest)
++    return snapshot, manifest, construction, catalog
++
++
++def replay_workspace(root, detail, manifest, construction, order, destination, *, author_detail=None):
++    """Reconstruct the native task context from frozen bytes and the bound order manifest."""
++    original_manifest = root.parent / "workspace/.forge-run/manifest.json"
++    packet_manifest = detail.parent / "workspace/.forge-run/manifest.json"
++    for path in (original_manifest, packet_manifest):
++        if path.is_symlink() or not path.resolve().is_relative_to(root.parent.resolve()):
++            raise ValueError("SWE3_BATCH_PACKET_WORKSPACE_INVALID")
++    if sha256_file(original_manifest) != sha256_file(packet_manifest):
++        raise ValueError("SWE3_BATCH_PACKET_MANIFEST_CHANGED")
++    identity_fields = read(packet_manifest)
++    if (identity_fields.get("work_order") != order["work_order"] or identity_fields.get("local_profile") !=
++            {"id": order["profile"], "config_sha256": order["profile_sha256"]}):
++        raise ValueError("SWE3_BATCH_PACKET_ORDER_CHANGED")
++    snapshot = detail / "baselines" / manifest["baseline"]
++    for name in manifest["files"]:
++        member = destination / name
++        if not member.resolve().is_relative_to(destination.resolve()):
++            raise ValueError("SWE3_BATCH_REPLAY_DESTINATION_INVALID")
++        member.parent.mkdir(parents=True, exist_ok=True)
++        shutil.copyfile(snapshot / name, member)
++    target = destination / ".forge-run/manifest.json"
++    target.parent.mkdir(parents=True, exist_ok=True)
++    shutil.copyfile(packet_manifest, target)
++    if identity_fields.get("recovery_plan"):
++        from ..afo.recovery_context import PATH
++
++        binding = identity_fields["recovery_plan"]
++        source = detail.parent / "workspace" / PATH
++        if binding.get("path") != PATH or source.is_symlink() or sha256_file(source) != binding["sha256"]:
++            raise ValueError("SWE3_BATCH_RECOVERY_CONTEXT_CHANGED")
++        shutil.copyfile(source, destination / PATH)
++    if author_detail is not None:
++        context = packet_context(author_detail)
++        for path in context.glob("*.json"):
++            record = checked(path, root)
++            for row in record["lessons"]:
++                name = row["path"]
++                source = context / "attachments" / Path(name).name
++                member = destination / name
++                if (not name.startswith(".forge-run/knowledge/") or source.is_symlink()
++                        or not source.resolve().is_relative_to(context.resolve())
++                        or not member.resolve().is_relative_to(destination.resolve()) or sha256_file(source) != row["sha256"]):
++                    raise ValueError("SWE3_BATCH_AUTHOR_LESSON_CHANGED")
++                member.parent.mkdir(parents=True, exist_ok=True)
++                shutil.copyfile(source, member)
++    early.verify_workspace(destination, manifest, construction)
++    return destination
++
++
++def receipt_runner(workspace, root, order, criteria, *, author_detail=None):
++    runner = tasks.TaskRunner(workspace, root, order["profile"], criteria["sha256"], local_receipts_only=True,
++                              design_previous=order.get("previous"), local_review_proposals=True)
++    if author_detail is not None:
++        runner.author_packet_context = packet_context(author_detail)
++    if runner.profile["_sha256"] != order["profile_sha256"] or runner.roles != order["roles"]:
++        raise ValueError("SWE3_BATCH_ROLE_PROFILE_CHANGED")
++    return runner
++
++
++def local_verdicts(runner, workspace, order, bundle, criteria, item, operation):
++    unit = next(u for u in order["units"] if u["id"] == item["unit"])
++    data = review.unit_evidence(workspace, unit)
++    return review.inspect_operation_items(runner, unit, operation, data["operations"][operation],
++                                          data["items"][operation], bundle, criteria, guided=True)
++
++
++def verify_authored_items(detail, order, bundle, catalog, construction):
++    from . import swe3_workproducts as products
++
++    specifications = early.stage_evidence(detail, order, "specification")
++    original_units = {unit["id"]: unit for unit in bundle["units"]}
++    expected = {}
++    for unit in order["units"]:
++        for row in unit["operations"]:
++            expected.update(products.operation_items(unit, row, specifications[row["operation"]], original_units[unit["id"]]))
++    if expected != catalog["items"] or construction["interface_sha256"] != identity(catalog):
++        raise ValueError("SWE3_BATCH_AUTHORED_CATALOG_CHANGED")
++
++
++def packet_context(detail):
++    # The component scratch can be archived during draft recovery. Keep the
++    # original task identities and immutable lesson attachments beside it.
++    return detail.parent.parent.parent / "batch-contexts" / detail.parent.name
++
++
++def author_contexts(detail, root):
++    return {path.name: checked(path, root)["sha256"] for path in sorted(packet_context(detail).glob("*.json"))}
++
++
++def verify_component(root, base, detail, order, bundle, criteria, state, number, finding, inspected, record):
++    """Rebuild the plan, repair receipt, checkoff and full operation IQ using current-order receipts."""
++    from . import swe3_rework as rework
++
++    snapshot, parent_manifest, construction, before = parent_inputs(base, order, state)
++    target = finding["scope_id"]
++    operation = before["items"][target]["operation"]
++    unit = before["items"][target]["unit"]
++    if (record.get("schema") != SCHEMA or record["parent"] != state["baseline"]
++            or record["finding"] != finding["finding_id"] or record["operation"] != operation
++            or record["status"] not in ("ACCEPTED", "REJECTED")):
++        raise ValueError("SWE3_BATCH_LOCAL_TARGET_CHANGED")
++    trial = detail / "baselines" / record["baseline"]
++    trial_manifest = gate.verify_baseline(trial, order)
++    after = verified_catalog(trial, trial_manifest)
++    protected_files(parent_manifest["files"], trial_manifest["files"], unit)
++    changes = catalog_delta(before, after, [target])
++    if record["changes"] != changes:
++        raise ValueError("SWE3_BATCH_LOCAL_DELTA_CHANGED")
++    for name in ("decomposition", "detailed_design"):
++        if early.stage_evidence(detail, order, name) != early.stage_evidence(base, order, name):
++            raise ValueError("SWE3_BATCH_STAGE_CHANGED:" + name)
++    parent_specs = early.stage_evidence(base, order, "specification")
++    child_specs = early.stage_evidence(detail, order, "specification")
++    if (set(parent_specs) != set(child_specs) or any(parent_specs[key] != child_specs[key] for key in parent_specs if key != operation)
++            or child_specs[operation] != record["specification"]):
++        raise ValueError("SWE3_BATCH_LOCAL_SPECIFICATION_CHANGED")
++    child_build = early.stage_evidence(detail, order, "construction")
++    tools = early.stage_evidence(detail, order, "verification")
++    if (child_build["original_delivery_hashes"] != construction["original_delivery_hashes"] or tools["baseline"] != record["baseline"]
++            or record["construction"] != identity(child_build) or record["verification"] != identity(tools)
++            or record["author_contexts"] != author_contexts(detail, root)):
++        raise ValueError("SWE3_BATCH_LOCAL_VERIFICATION_CHANGED")
++    # Reconstruct the authored operation row in temporary stage storage and never mutate the frozen workspace.
++    verify_authored_items(base, order, bundle, before, construction)
++    verify_authored_items(detail, order, bundle, after, child_build)
++    with tasks.importing_checkpoints(), TemporaryDirectory(prefix="swe3-batch-replay-") as temporary:
++        scratch = Path(temporary)
++        parent_ws = replay_workspace(root, base, parent_manifest, construction, order, scratch / "parent", author_detail=detail)
++        trial_ws = replay_workspace(root, detail, trial_manifest, child_build, order, scratch / "trial", author_detail=detail)
++        runner = receipt_runner(parent_ws, root, order, criteria, author_detail=detail)
++        _, plan, stamp, _ = rework.plan_repair(parent_ws, parent_ws, order, bundle, criteria, runner, finding, state, number)
++        if plan["answer"]["action"] not in ACTIONS or plan["answer"]["target"] != target or stamp != record["stamp"]:
++            raise ValueError("SWE3_BATCH_LOCAL_CHECKLIST_CHANGED")
++        scratch = scratch / "stages-replay"
++        (scratch / "stages").mkdir(parents=True)
++        for name in ("decomposition", "detailed_design", "specification"):
++            shutil.copyfile(base / "stages" / (name + ".json"), scratch / "stages" / (name + ".json"))
++        rework.repair_one(parent_ws, scratch, order, bundle, runner, finding, plan["answer"], stamp)
++        if early.stage_evidence(scratch, order, "specification") != child_specs:
++            raise ValueError("SWE3_BATCH_LOCAL_AUTHOR_RESPONSE_CHANGED")
++        trial_runner = receipt_runner(trial_ws, root, order, criteria, author_detail=detail)
++        checkoff = rework.self_check(trial_runner, plan["answer"], finding, before, trial_ws, detail, tools, stamp,
++                                    previous_baseline=snapshot, split_cardinality_version=order.get("split_cardinality_version", 1))
++        verdicts = local_verdicts(trial_runner, trial_ws, order, bundle, criteria, after["items"][target], operation)
++    old_rows = {name: inspected["verdicts"]["items"][name] for name, item in before["items"].items()
++                if item["operation"] == operation}
++    expected = {name for name, item in after["items"].items() if item["operation"] == operation}
++    checks = {row["id"] for row in criteria["uspec_quality"]["individual"]}
++    if (set(verdicts) != expected or verdicts != record["verdicts"] or checkoff != record["author_checkoff"]
++            or item_review_passes(old_rows, verdicts, finding["finding_id"], checks) != (record["status"] == "ACCEPTED")):
++        raise ValueError("SWE3_BATCH_LOCAL_APPROVAL_CHANGED")
++    if gate.verify_baseline(snapshot, order) != parent_manifest or gate.verify_baseline(trial, order) != trial_manifest:
++        raise ValueError("SWE3_BATCH_LOCAL_MANIFEST_CHANGED")
++    return record
++
++
++def prepare_component(root, base, path, order, bundle, criteria, previous, state, number, finding, inspected):
++    from . import swe3_rework as rework
++
++    snapshot, parent_manifest, construction, before = parent_inputs(base, order, state)
++    target = finding["scope_id"]
++    item, operation = before["items"][target], before["items"][target]["operation"]
++    detail = path / "detailed-design"
++    result_path = detail / "batch-component.json"
++    if result_path.exists():
++        record = checked(result_path, root)
++        if record["finding"] != finding["finding_id"] or record["operation"] != operation:
++            raise ValueError("SWE3_BATCH_LOCAL_TARGET_CHANGED")
++        if record["status"] in ("ACCEPTED", "REJECTED"):
++            return verify_component(root, base, detail, order, bundle, criteria, state, number, finding, inspected, record)
++        if record["status"] not in ("REJECTED", "INCOMPATIBLE", "REPLAY_UNAVAILABLE"):
++            raise ValueError("SWE3_BATCH_COMPONENT_STATUS_INVALID")
++        return record
++    recovery = rework.native_item_draft_recovery(root, order, finding, base.parent / "workspace")
++    effort, detail = rework.copy_candidate(base.parent / "workspace", root, state, number, path=path)
++    if not (detail / "authored-candidate.json").exists() and not (detail / "validated-candidate.json").exists():
++        early.verify_workspace(effort, parent_manifest, construction)
++    local = tasks.TaskRunner(effort, root, order["profile"], criteria["sha256"], previous)
++    local.author_packet_context = packet_context(detail)
++    if recovery is not None:
++        local.draft_recovery = recovery
++    _, plan, stamp, _ = rework.plan_repair(snapshot, effort, order, bundle, criteria, local, finding, state, number)
++    common = {"schema": SCHEMA, "finding": finding["finding_id"], "operation": operation,
++              "parent": state["baseline"], "stamp": stamp}
++    if plan["answer"]["action"] not in ACTIONS or plan["answer"]["target"] != target:
++        return save_once(result_path, sealed({**common, "status": "INCOMPATIBLE"}))
++    authored, validated = detail / "authored-candidate.json", detail / "validated-candidate.json"
++    if not validated.exists():
++        if not authored.exists():
++            early.verify_workspace(effort, parent_manifest, construction)
++            tasks.save(detail / "editing.json", {"checklist": plan["receipt_sha256"]})
++            rework.repair_one(effort, detail, order, bundle, local, finding, plan["answer"], stamp)
++            tasks.save(authored, {"checklist": plan["receipt_sha256"], "parent": state["baseline"]})
++        if read(authored) != {"checklist": plan["receipt_sha256"], "parent": state["baseline"]}:
++            raise ValueError("SWE3_BATCH_LOCAL_AUTHOR_CHECKLIST_CHANGED")
++        build = verification.construction(effort, detail, order, bundle)
++        rework.write_stage(detail, order, "construction", build)
++        tools = verification.verification(effort, detail, order, bundle)
++        tools["baseline"] = verification.freeze(effort, detail, order)
++        rework.write_stage(detail, order, "verification", tools)
++        tasks.save(validated, {"checklist": plan["receipt_sha256"], "baseline": tools["baseline"]})
++    tools = early.stage_evidence(detail, order, "verification")
++    if read(validated) != {"checklist": plan["receipt_sha256"], "baseline": tools["baseline"]}:
++        raise ValueError("SWE3_BATCH_LOCAL_VALIDATED_CHANGED")
++    trial = detail / "baselines" / tools["baseline"]
++    manifest = gate.verify_baseline(trial, order)
++    early.verify_workspace(effort, manifest, early.stage_evidence(detail, order, "construction"))
++    after = verified_catalog(trial, manifest)
++    protected_files(parent_manifest["files"], manifest["files"], item["unit"])
++    changes = catalog_delta(before, after, [target])
++    checkoff = rework.self_check(local, plan["answer"], finding, before, effort, detail, tools, stamp,
++                                previous_baseline=snapshot, split_cardinality_version=order.get("split_cardinality_version", 1))
++    verdicts = local_verdicts(local, effort, order, bundle, criteria, item, operation)
++    old_rows = {name: inspected["verdicts"]["items"][name] for name, row in before["items"].items()
++                if row["operation"] == operation}
++    expected = {name for name, row in after["items"].items() if row["operation"] == operation}
++    checks = {row["id"] for row in criteria["uspec_quality"]["individual"]}
++    if set(verdicts) != expected:
++        raise ValueError("SWE3_BATCH_LOCAL_OPERATION_INCOMPLETE")
++    accepted = item_review_passes(old_rows, verdicts, finding["finding_id"], checks)
++    spec = early.stage_evidence(detail, order, "specification")[operation]
++    record = sealed({**common, "status": "ACCEPTED" if accepted else "REJECTED", "baseline": tools["baseline"],
++                     "author_checkoff": checkoff, "changes": changes, "verdicts": verdicts, "specification": spec,
++                     "construction": identity(early.stage_evidence(detail, order, "construction")), "verification": identity(tools),
++                     "author_contexts": author_contexts(detail, root)})
++    try:
++        verify_component(root, base, detail, order, bundle, criteria, state, number, finding, inspected, record)
++    except tasks.CheckpointImportMiss as exc:
++        # An independently reviewed local trial whose packet cannot be replayed is
++        # ineligible for composition. Keep its actual verdicts for normal fallback.
++        record = sealed({**{k: v for k, v in record.items() if k != "sha256"},
++                         "status": "REPLAY_UNAVAILABLE", "missing_receipt": str(exc)})
++    return save_once(result_path, record)
++
++
++def component_records(root, base, revision, order, bundle, criteria, state, number, current, inspected, selection):
++    gaps = {row["finding_id"]: row for row in current["findings"]}
++    catalog = read(base / "baselines" / state["baseline"] / INTERFACE)
++    if (selection.get("schema") != SCHEMA or selection["order"] != order["order_sha256"]
++            or selection["parent"] != state["baseline"] or selection["attempt"] != number
++            or selection["targets"] != select_targets(current, catalog, selection["primary"])):
++        raise ValueError("SWE3_BATCH_SELECTION_CHANGED")
++    accepted = []
++    for serial, target in enumerate(selection["targets"], 1):
++        detail = revision / "batch-components" / str(serial) / "detailed-design"
++        record = checked(detail / "batch-component.json", root)
++        if (record.get("schema") != SCHEMA or record["finding"] != target or record["parent"] != state["baseline"]
++                or record["operation"] != catalog["items"][gaps[target]["scope_id"]]["operation"]):
++            raise ValueError("SWE3_BATCH_COMPONENT_BINDING_CHANGED")
++        if record["status"] in ("ACCEPTED", "REJECTED"):
++            verified = verify_component(root, base, detail, order, bundle, criteria, state, number,
++                                        gaps[target], inspected, record)
++            if verified["status"] == "ACCEPTED":
++                accepted.append(verified)
++        elif record["status"] == "INCOMPATIBLE":
++            from . import swe3_rework as rework
++            snapshot, manifest, construction, _ = parent_inputs(base, order, state)
++            with tasks.importing_checkpoints(), TemporaryDirectory(prefix="swe3-batch-replay-") as temporary:
++                parent_ws = replay_workspace(root, base, manifest, construction, order, Path(temporary), author_detail=detail)
++                runner = receipt_runner(parent_ws, root, order, criteria, author_detail=detail)
++                _, plan, stamp, _ = rework.plan_repair(parent_ws, parent_ws, order, bundle, criteria, runner,
++                                                       gaps[target], state, number)
++            if (record["stamp"] != stamp or record["operation"] != catalog["items"][gaps[target]["scope_id"]]["operation"]
++                    or (plan["answer"]["action"] in ACTIONS and plan["answer"]["target"] == gaps[target]["scope_id"])):
++                raise ValueError("SWE3_BATCH_INCOMPATIBLE_COMPONENT_CHANGED")
++        elif record["status"] != "REPLAY_UNAVAILABLE" or not record.get("missing_receipt"):
++            raise ValueError("SWE3_BATCH_COMPONENT_STATUS_INVALID")
++    if len(accepted) < 2 or accepted[0]["finding"] != selection["primary"]:
++        raise ValueError("SWE3_BATCH_COMPONENTS_INCOMPLETE")
++    return accepted
++
++
++def combined_scope(base, detail, order, state, records, baseline):
++    snapshot, parent_manifest, construction, before = parent_inputs(base, order, state)
++    trial = detail / "baselines" / baseline
++    manifest = gate.verify_baseline(trial, order)
++    after = verified_catalog(trial, manifest)
++    targets = [row["finding"].split("/")[1] for row in records]
++    unit = before["items"][targets[0]]["unit"]
++    protected_files(parent_manifest["files"], manifest["files"], unit)
++    delta = catalog_delta(before, after, targets)
++    expected = {name: item for row in records for name, item in row["changes"].items()}
++    if delta != expected or sum(len(row["changes"]) for row in records) != len(expected):
++        raise ValueError("SWE3_BATCH_COMBINED_DELTA_CHANGED")
++    specs = early.stage_evidence(base, order, "specification")
++    expected_specs = {**specs, **{row["operation"]: row["specification"] for row in records}}
++    if early.stage_evidence(detail, order, "specification") != expected_specs:
++        raise ValueError("SWE3_BATCH_COMBINED_SPECIFICATIONS_CHANGED")
++    for name in ("decomposition", "detailed_design"):
++        if early.stage_evidence(detail, order, name) != early.stage_evidence(base, order, name):
++            raise ValueError("SWE3_BATCH_COMBINED_STAGE_CHANGED:" + name)
++    if early.stage_evidence(detail, order, "construction")["original_delivery_hashes"] != construction["original_delivery_hashes"]:
++        raise ValueError("SWE3_BATCH_COMBINED_DELIVERY_CHANGED")
++    return unit
++
++
++def batch_stamp(records):
++    components = [{"stamp": row["stamp"], "baseline": row["baseline"], "proof": row["sha256"],
++                   "local_verdict": row["verdicts"][row["finding"].split("/")[1]][row["finding"].split("/")[2]],
++                   "local_review": {"operation": row["operation"], "items": len(row["verdicts"]),
++                                    "checks": dict(Counter(verdict["status"] for checks in row["verdicts"].values()
++                                                           for verdict in checks.values())),
++                                    "verdict_sha256": identity(row["verdicts"])}}
++                  for row in records]
++    return {**records[0]["stamp"], "batch": components}
++
++
++def outcome(current, revised, records):
++    old = {row["finding_id"] for row in current["findings"]}
++    new = {row["finding_id"] for row in revised["findings"]}
++    lost = set(current["approved"]) - set(revised["approved"])
++    targets = {row["finding"] for row in records}
++    progress = native.progress(current, revised)
++    accepted = progress["progress"] and not lost and not new - old and targets <= old - new
++    return {"accepted": bool(accepted), "closed": sorted(old - new), "introduced": sorted(new - old),
++            "lost_approvals": sorted(lost), "target_closed": bool(accepted),
++            "outcome": "Independently verified batch closures with prior approvals preserved" if accepted
++                       else "Combined batch did not close every target without introduced findings or lost approvals"}
++
++
++def proof_record(root, base, detail, order, bundle, criteria, state, number, current, inspected, revised_inspection, selection, records):
++    """Reconstruct the native local and integrated request evidence from frozen artifacts."""
++    baseline = revised_inspection["baseline"]
++    unit = combined_scope(base, detail, order, state, records, baseline)
++    trial = detail / "baselines" / baseline
++    tools = early.stage_evidence(detail, order, "verification")
++    if tools["baseline"] != baseline:
++        raise ValueError("SWE3_BATCH_COMBINED_VERIFICATION_CHANGED")
++    manifest = gate.verify_baseline(trial, order)
++    construction = early.stage_evidence(detail, order, "construction")
++    verify_authored_items(detail, order, bundle, verified_catalog(trial, manifest), construction)
++    with tasks.importing_checkpoints(), TemporaryDirectory(prefix="swe3-batch-integrated-replay-") as temporary:
++        workspace = replay_workspace(root, detail, manifest, construction, order, Path(temporary))
++        runner = receipt_runner(workspace, root, order, criteria)
++        replayed = review.review_all(workspace, detail, order, bundle, criteria, runner, tools, lambda *a, **k: None,
++                                     rework=batch_stamp(records), proof_unit=unit)
++    expected = revised_inspection["verdicts"]
++    catalog = verified_catalog(trial, manifest)
++    expected_items = {name for name, row in catalog["items"].items() if row["unit"] == unit}
++    if (set(replayed["items"]) != expected_items or set(replayed["units"]) != {unit} or set(replayed["methods"]) != {unit}
++            or replayed["units"][unit] != expected["units"][unit] or replayed["methods"][unit] != expected["methods"][unit]
++            or any(expected["items"].get(item) != rows for item, rows in replayed["items"].items())):
++        raise ValueError("SWE3_BATCH_INTEGRATED_UNIT_REQUEST_CHANGED")
++    return sealed({"schema": SCHEMA, "order": order["order_sha256"], "criteria": criteria["sha256"],
++                   "profile": order["profile_sha256"], "parent": state["baseline"], "trial": baseline, "attempt": number,
++                   "selection": selection["sha256"],
++                   "components": [checked(detail.parent / "batch-components" / str(serial) / "detailed-design" /
++                                           "batch-component.json", root)["sha256"]
++                                  for serial in range(1, len(selection["targets"]) + 1)],
++                   "included": [row["sha256"] for row in records],
++                   "targets": [row["finding"] for row in records], "unit": unit,
++                   "inspection": identity(revised_inspection), "unit_replay": identity(replayed)})
++
++
++def verify_comparison(root, order, criteria, base, detail, current, revised, inspected, revised_inspection, decision, number):
++    if order.get("batch_rework_version") != 1 or decision.get("comparison_kind") != KIND:
++        raise ValueError("SWE3_BATCH_COMPARISON_VERSION_UNBOUND")
++    revision = detail.parent
++    selection = checked(revision / "batch-selection.json", root)
++    history = gate.rework_history(root, order)[:number - 1]
++    state = {"baseline": decision["parent"], "history": history}
++    gap_ids = {row["finding_id"] for row in current["findings"]}
++    primary = sorted(gap_ids, key=lambda key: (key not in current["holds"], key))[0]
++    if decision["finding"] != primary or history and (not history[-1]["accepted"] or not history[-1]["target_closed"]):
++        raise ValueError("SWE3_BATCH_RETRY_NOT_ALLOWED")
++    if (selection["order"], selection["attempt"], selection["parent"], selection["primary"]) != (
++            order["order_sha256"], number, decision["parent"], decision["finding"]):
++        raise ValueError("SWE3_BATCH_SELECTION_UNBOUND")
++    if (revision / "batch-fallback.json").exists():
++        raise ValueError("SWE3_BATCH_FALLBACK_CONFLICT")
++    bundle = open_sources(Path(order["architecture"]), Path(order["source"]))
++    try:
++        records = component_records(root, base, revision, order, bundle, criteria, state, number, current, inspected, selection)
++        proof = proof_record(root, base, detail, order, bundle, criteria, state, number, current, inspected,
++                             revised_inspection, selection, records)
++    except tasks.CheckpointImportMiss as exc:
++        raise ValueError("SWE3_BATCH_PROOF_RECEIPT_MISSING:" + str(exc)) from exc
++    if proof != checked(detail / "batch-proof.json", root) or decision.get("batch_proof") != proof["sha256"]:
++        raise ValueError("SWE3_BATCH_PROOF_CHANGED")
++    expected = outcome(current, revised, records)
++    if (any(decision.get(key) != value for key, value in expected.items()) or decision.get("batch_targets") != proof["targets"]
++            or decision.get("checklist") != records[0]["stamp"]["checklist_receipt"]
++            or decision.get("author_checkoff") != records[0]["author_checkoff"]
++            or decision.get("parent") != inspected["baseline"] or decision.get("trial") != revised_inspection["baseline"]):
++        raise ValueError("SWE3_BATCH_COMPARISON_NOT_VERIFIED")
++    return records
++
++
++def verify_fallback(root, revision, selection, fallback):
++    if fallback.get("selection") != selection["sha256"]:
++        raise ValueError("SWE3_BATCH_FALLBACK_UNBOUND")
++    counts = Counter()
++    statuses = []
++    for serial, target in enumerate(selection["targets"], 1):
++        path = revision / "batch-components" / str(serial) / "detailed-design/batch-component.json"
++        if not path.exists():
++            break
++        record = checked(path, root)
++        if record["finding"] != target or record["parent"] != selection["parent"]:
++            raise ValueError("SWE3_BATCH_FALLBACK_COMPONENT_CHANGED")
++        if record["status"] not in ("ACCEPTED", "REJECTED", "INCOMPATIBLE", "REPLAY_UNAVAILABLE"):
++            raise ValueError("SWE3_BATCH_FALLBACK_COMPONENT_CHANGED")
++        counts[record["status"]] += 1
++        statuses.append(record["status"])
++    reason = fallback["reason"]
++    if (dict(counts) != fallback["component_counts"] or not statuses
++            or (reason == "LESS_THAN_TWO_LOCAL_APPROVALS" and
++                (len(statuses) != len(selection["targets"]) or statuses[0] != "ACCEPTED" or counts["ACCEPTED"] >= 2))
++            or (reason != "LESS_THAN_TWO_LOCAL_APPROVALS" and
++                (len(statuses) != 1 or reason != statuses[0] or reason == "ACCEPTED"))):
++        raise ValueError("SWE3_BATCH_FALLBACK_UNBOUND")
++
++
++def verify_single_boundary(root, order, detail, parent, candidate, decision):
++    """A versioned multi-operation item trial cannot be relabeled as an ordinary trial."""
++    revision = detail.parent
++    selection = revision / "batch-selection.json"
++    fallback = revision / "batch-fallback.json"
++    if (detail / "batch-proof.json").exists() or (detail / "batch-validated.json").exists():
++        raise ValueError("SWE3_BATCH_PROOF_MISSING")
++    if selection.exists() or fallback.exists():
++        planned = checked(selection, root)
++        failed = checked(fallback, root)
++        if (planned["order"], planned["attempt"], planned["parent"], planned["primary"]) != (
++                order["order_sha256"], int(revision.name), decision["parent"], decision["finding"]):
++            raise ValueError("SWE3_BATCH_FALLBACK_UNBOUND")
++        from .swe3_handoff import review_profile
++
++        parent_detail = parent.parent.parent
++        parent_inspection = early.stage_evidence(parent_detail, order, "independent_review")
++        current = gate.assessment(parent, root, order, review_profile(), parent_inspection)
++        if planned["targets"] != select_targets(current, read(parent / INTERFACE), decision["finding"]):
++            raise ValueError("SWE3_BATCH_FALLBACK_SELECTION_CHANGED")
++        verify_fallback(root, revision, planned, failed)
++    before, after = read(parent / INTERFACE)["items"], read(candidate / INTERFACE)["items"]
++    operations = {(after.get(name) or before[name])["operation"] for name in before.keys() | after.keys()
++                  if before.get(name) != after.get(name)}
++    if len(operations) > 1:
++        raise ValueError("SWE3_BATCH_PROOF_MISSING")
++
++
++def archive_candidate(revision, root, selection, kind, *, start=True):
++    """Resume a bounded archive transaction without moving sealed batch metadata."""
++    intent = revision / (kind + "-archive-intent.json")
++    members = ("workspace", "detailed-design", "copy-complete.json")
++    if not intent.exists():
++        if not start:
++            return
++        existing = [name for name in members if (revision / name).exists() or (revision / name).is_symlink()]
++        if not existing:
++            return
++        record = sealed({"selection": selection["sha256"], "kind": kind,
++                         "archive": kind + "-interrupted-" + uuid4().hex, "members": existing})
++        save_once(intent, record)
++    record = checked(intent, root)
++    if (record["selection"] != selection["sha256"] or record["kind"] != kind
++            or not record["archive"].startswith(kind + "-interrupted-")
++            or Path(record["archive"]).name != record["archive"] or not set(record["members"]) <= set(members)):
++        raise ValueError("SWE3_BATCH_ARCHIVE_INTENT_CHANGED")
++    archive = revision / record["archive"]
++    if archive.is_symlink():
++        raise ValueError("SWE3_BATCH_ARCHIVE_PATH_INVALID")
++    archive.mkdir(exist_ok=True)
++    for name in record["members"]:
++        source, target = revision / name, archive / name
++        if source.exists() or source.is_symlink():
++            if target.exists() or target.is_symlink():
++                raise ValueError("SWE3_BATCH_ARCHIVE_CONFLICT")
++            source.rename(target)
++        elif not (target.exists() or target.is_symlink()):
++            raise ValueError("SWE3_BATCH_ARCHIVE_MEMBER_MISSING")
++    intent.unlink()
++
++
++def restore_combined_copy(revision, root, selection):
++    """Retain interrupted generated work and restore only the combined scratch workspace."""
++    detail = revision / "detailed-design"
++    if (detail / "batch-validated.json").exists():
++        return
++    start = revision / "batch-combined-start.json"
++    if not start.exists():
++        return
++    if checked(start, root)["selection"] != selection["sha256"]:
++        raise ValueError("SWE3_BATCH_COMBINED_START_CHANGED")
++    if (detail / "finding-closure.json").exists() or (detail / "batch-proof.json").exists():
++        raise ValueError("SWE3_BATCH_COMBINED_UNVALIDATED_CLOSURE")
++    archive_candidate(revision, root, selection, "combined")
++
++
++def attempt(root, base, order, bundle, criteria, runner, state, number, target, current, inspected, progress):
++    """Prepare up to four local components; return a completed native comparison or use the ordinary path."""
++    from . import swe3_rework as rework
++
++    revision = root / "revisions" / f"{number:05d}"
++    selection_path = revision / "batch-selection.json"
++    fallback = revision / "batch-fallback.json"
++    if fallback.exists():
++        planned = checked(selection_path, root)
++        failed = checked(fallback, root)
++        if planned["primary"] != target or planned["parent"] != state["baseline"]:
++            raise ValueError("SWE3_BATCH_FALLBACK_UNBOUND")
++        verify_fallback(root, revision, planned, failed)
++        return None
++    if not selection_path.exists() and (revision / "copy-complete.json").exists():
++        return None
++    if selection_path.exists() and (revision / "copy-complete.json").exists() and not (revision / "batch-combined-start.json").exists():
++        raise ValueError("SWE3_BATCH_UNBOUND_COMBINED_COPY")
++    snapshot, parent_manifest, construction, catalog = parent_inputs(base, order, state)
++    targets = select_targets(current, catalog, target)
++    if not targets:
++        return None
++    revision.mkdir(parents=True, exist_ok=True)
++    selection = save_once(selection_path, sealed({"schema": SCHEMA, "order": order["order_sha256"],
++                          "attempt": number, "parent": state["baseline"], "primary": target, "targets": targets}))
++    gaps = {row["finding_id"]: row for row in current["findings"]}
++    accepted = []
++    provisional = Counter()
++    for serial, selected in enumerate(targets, 1):
++        progress("local_batch", serial - 1, len(targets), local_approved=len(accepted),
++                 local_rejected=provisional["REJECTED"], local_incompatible=provisional["INCOMPATIBLE"],
++                 local_unverified=provisional["REPLAY_UNAVAILABLE"], finding=selected)
++        path = revision / "batch-components" / str(serial)
++        try:
++            record = prepare_component(root, base, path, order, bundle, criteria, runner.previous,
++                                       state, number, gaps[selected], inspected)
++        except tasks.BatchAuthorContextChanged as exc:
++            finding = gaps[selected]
++            item = catalog["items"][finding["scope_id"]]
++            record = save_once(path / "detailed-design/batch-component.json", sealed({"schema": SCHEMA,
++                "finding": selected, "parent": state["baseline"], "operation": item["operation"],
++                "status": "REPLAY_UNAVAILABLE", "missing_receipt": "AUTHOR_CONTEXT_CHANGED:" + str(exc),
++                "author_contexts": author_contexts(path / "detailed-design", root)}))
++        provisional[record["status"]] += 1
++        if record["status"] == "ACCEPTED":
++            accepted.append(record)
++        elif selected == target:
++            save_once(fallback, sealed({"schema": SCHEMA, "selection": selection["sha256"], "reason": record["status"],
++                                         "component_counts": dict(provisional)}))
++            progress("batch_fallback", serial, len(targets), local_approved=len(accepted),
++                     local_rejected=provisional["REJECTED"], local_incompatible=provisional["INCOMPATIBLE"],
++                     local_unverified=provisional["REPLAY_UNAVAILABLE"], batch_outcome=record["status"])
++            return None
++    if len(accepted) < 2:
++        save_once(fallback, sealed({"schema": SCHEMA, "selection": selection["sha256"], "reason": "LESS_THAN_TWO_LOCAL_APPROVALS",
++                                     "component_counts": dict(provisional)}))
++        progress("batch_fallback", len(targets), len(targets), local_approved=len(accepted),
++                 local_rejected=provisional["REJECTED"], local_incompatible=provisional["INCOMPATIBLE"],
++                 local_unverified=provisional["REPLAY_UNAVAILABLE"], batch_outcome="LESS_THAN_TWO_LOCAL_APPROVALS")
++        return None
++    restore_combined_copy(revision, root, selection)
++    save_once(revision / "batch-combined-start.json", sealed({"schema": SCHEMA, "selection": selection["sha256"]}))
++    effort, detail = rework.copy_candidate(base.parent / "workspace", root, state, number)
++    validated = detail / "batch-validated.json"
++    if not validated.exists():
++        early.verify_workspace(effort, parent_manifest, construction)
++        # The native stage records are otherwise exact copies of the common parent.
++        specs = early.stage_evidence(base, order, "specification")
++        rework.write_stage(detail, order, "specification", {**specs, **{row["operation"]: row["specification"] for row in accepted}})
++        build = verification.construction(effort, detail, order, bundle)
++        rework.write_stage(detail, order, "construction", build)
++        tools = verification.verification(effort, detail, order, bundle)
++        tools["baseline"] = verification.freeze(effort, detail, order)
++        rework.write_stage(detail, order, "verification", tools)
++        save_once(validated, sealed({"schema": SCHEMA, "baseline": tools["baseline"],
++                                     "included": [row["sha256"] for row in accepted]}))
++    tools = early.stage_evidence(detail, order, "verification")
++    if checked(validated, root) != sealed({"schema": SCHEMA, "baseline": tools["baseline"],
++                                           "included": [row["sha256"] for row in accepted]}):
++        raise ValueError("SWE3_BATCH_COMBINED_VALIDATION_CHANGED")
++    combined_scope(base, detail, order, state, accepted, tools["baseline"])
++    judged = detail / "stages/independent_review.json"
++    if not judged.exists():
++        local = tasks.TaskRunner(effort, root, order["profile"], criteria["sha256"], runner.previous)
++        progress("integrated_batch_review", len(targets), len(targets), local_approved=len(accepted),
++                 local_rejected=provisional["REJECTED"], local_incompatible=provisional["INCOMPATIBLE"],
++                 local_unverified=provisional["REPLAY_UNAVAILABLE"])
++        rows = review.review_all(effort, detail, order, bundle, criteria, local, tools, lambda *a, **k: None,
++                                 rework=batch_stamp(accepted))
++        if verification.freeze(effort, detail, order) != tools["baseline"]:
++            raise ValueError("SWE3_BATCH_COMBINED_CHANGED_DURING_REVIEW")
++        rework.write_stage(detail, order, "independent_review", {"baseline": tools["baseline"], "verdicts": rows})
++    inspection = early.stage_evidence(detail, order, "independent_review")
++    if inspection["baseline"] != tools["baseline"]:
++        raise ValueError("SWE3_BATCH_COMBINED_INSPECTION_CHANGED")
++    revised = gate.assessment(effort, root, order, criteria, inspection)
++    # Verify the exact component evidence and replay the integrated affected-unit request before native commitment.
++    records = component_records(root, base, revision, order, bundle, criteria, state, number, current, inspected, selection)
++    proof = save_once(detail / "batch-proof.json", proof_record(root, base, detail, order, bundle, criteria, state, number,
++                                                                  current, inspected, inspection, selection, records))
++    decision = {"comparison_kind": KIND, "finding": target, "parent": state["baseline"], "trial": tools["baseline"],
++                "checklist": records[0]["stamp"]["checklist_receipt"], "author_checkoff": records[0]["author_checkoff"],
++                "inspected": revised["inspection_sha256"], "batch_targets": proof["targets"], "batch_proof": proof["sha256"],
++                **outcome(current, revised, records)}
++    progress("batch_compared", len(targets), len(targets), local_approved=len(accepted),
++             local_rejected=provisional["REJECTED"], local_incompatible=provisional["INCOMPATIBLE"],
++             local_unverified=provisional["REPLAY_UNAVAILABLE"], batch_outcome="ACCEPTED" if decision["accepted"] else "REJECTED")
++    return {**decision, "decision_sha256": identity(decision)}
+diff --git a/factory/python/forge_factory/lrtx/swe3_design.py b/factory/python/forge_factory/lrtx/swe3_design.py
+index 5716d8ede2595166c8f503e61692fa82130441d1..b9407bfb3a43dac09f0c746c70a7a0643c9b6eec 100644
+--- a/factory/python/forge_factory/lrtx/swe3_design.py
++++ b/factory/python/forge_factory/lrtx/swe3_design.py
+@@ -1110,6 +1110,21 @@ def contract_destination_issues(bundle, operation_code, contract):
+             "Use the same register in the effects or identify the separately evidenced operation for the other register."]
+ 
+ 
++def contract_description_issues(contract):
++    """Require actual descriptive content for the two behavioral contract fields."""
++    issues = []
++    for field in ("concurrency", "effects"):
++        if field not in contract:
++            continue
++        value = contract[field].strip()
++        bare = value.rstrip(".!?…").strip()
++        if (not any(character.isalnum() for character in value) or SPECIFICATION_EMPTY_DRAFT_FIELD.fullmatch(bare)
++                or bare.casefold() in {"no", "nope", "yes"}):
++            issues.append(f"SWE3_CONTRACT_DESCRIPTION:{field}:describe the actual behavior or explain "
++                          "the absence of an applicable effect or concurrency constraint using the supplied source")
++    return issues
++
++
+ def design_operation(runner, bundle, unit, op, repair=None):
+     signature = bundle["functions"][op]
+     operation_code = bundle["catalog"][op]
+@@ -1130,6 +1145,7 @@ def design_operation(runner, bundle, unit, op, repair=None):
+     prior = repair.get("prior") if repair else None
+ 
+     def verify(doc):
++        description_issues = contract_description_issues(doc)
+         if prior is not None:
+             if not doc or any(prior.get(field) == value for field, value in doc.items()):
+                 return ["SWE3_CONTRACT_PATCH_SCOPE:provide only the changed fields needed for the assigned finding"]
+@@ -1141,6 +1157,7 @@ def design_operation(runner, bundle, unit, op, repair=None):
+             "Use inout if the operation also reads its incoming fields, otherwise use out."
+             for p in doc["parameters"] if p["name"] in directly_written and p["direction"] == "in"
+         ]
++        issues.extend(description_issues)
+         issues.extend(contract_ordered_behavior_issues(doc, code))
+         cited_identifiers = vendor_identifier_issues(bundle, op, doc, exact_contract_references=True)
+         callbacks = operation_callback_identifier_issues(signature, code, doc)
+@@ -1195,10 +1212,18 @@ def design_operation(runner, bundle, unit, op, repair=None):
+         repair = {key: value for key, value in repair.items() if key != "prior"}
+     criteria = author_rules(bundle)
+     task = "design-" + op
++    retained_bindings = []
++
++    def retained_contract(prompt, material, output_schema):
++        existing = runner.perform("author", task, prompt, material, output_schema, verify, criteria=criteria,
++                                  repair=repair, receipt_only=True)
++        if existing is None and prior is None and repair is None and runner.previous:
++            retained_bindings.append((prompt, material, output_schema))
++        return existing
++
+     result = None
+     if isinstance(runner, tasks.TaskRunner):
+-        result = runner.perform("author", task, instructions, sources, schema, verify, criteria=criteria,
+-                                repair=repair, receipt_only=True)
++        result = retained_contract(instructions, sources, schema)
+     if result is None:
+         parameters = [parameter["name"] for parameter in signature["params"]]
+         port = tasks.obj(**{**PORT["properties"], "name": {"type": "string", "enum": parameters}}) if parameters else PORT
+@@ -1214,8 +1239,7 @@ def design_operation(runner, bundle, unit, op, repair=None):
+             instructions += (" Describe the delivered weak definition directly. Identify any application-supplied override "
+                              "as an integration boundary with unverified behavior unless its implementation is supplied.")
+         if directly_written and isinstance(runner, tasks.TaskRunner):
+-            result = runner.perform("author", task, instructions, sources, schema, verify, criteria=criteria,
+-                                    repair=repair, receipt_only=True)
++            result = retained_contract(instructions, sources, schema)
+         if result is None:
+             if directly_written:
+                 sources = [*sources, tasks.source("direct-pointer-writes", {
+@@ -1225,16 +1249,14 @@ def design_operation(runner, bundle, unit, op, repair=None):
+                 })]
+             if (repair is None and isinstance(runner, tasks.TaskRunner)
+                     and (runner.previous or getattr(runner, "draft_recovery", None))):
+-                result = runner.perform("author", task, instructions, sources, schema, verify, criteria=criteria,
+-                                        receipt_only=True)
++                result = retained_contract(instructions, sources, schema)
+                 if result is None and runner.previous and state_readback_operations(bundle, op):
+                     previous_sources = [source for source in op_material(bundle, unit, op, include_readbacks=False)
+                                         if source["path"] != INSTANCE_CAPABILITY_EVIDENCE]
+                     if directly_written:
+                         previous_sources.append(sources[-1])
+                     if previous_sources != sources:
+-                        result = runner.perform("author", task, instructions, previous_sources, schema, verify,
+-                                                criteria=criteria, receipt_only=True)
++                        result = retained_contract(instructions, previous_sources, schema)
+                 if result is None:
+                     result = recover_contract_identifiers(runner, task, op, signature, code, instructions, sources,
+                                                           schema, verify, criteria, return_symbols=return_symbols)
+@@ -1245,6 +1267,8 @@ def design_operation(runner, bundle, unit, op, repair=None):
+                         **lock_return, "instruction": "A return in this selected macro exits the owning operation when "
+                                                       "the lock is already held. No wait occurs. Other branches follow the operation body.",
+                     })]
++                    if prior is None and repair is None and isinstance(runner, tasks.TaskRunner) and runner.previous:
++                        result = retained_contract(instructions, sources, schema)
+                 if retry and return_symbols:
+                     def bind_return_retry(draft, issues):
+                         substitutions = contract_identifier_replacements(
+@@ -1255,7 +1279,16 @@ def design_operation(runner, bundle, unit, op, repair=None):
+                         return None
+ 
+                     retry["verified_retry"] = bind_return_retry
+-                result = runner.perform("author", task, instructions, sources, schema, verify, criteria=criteria, repair=repair, **retry)
++                # All matching approved receipt variants take precedence over recovering
++                # a historical incomplete contract from one of those variants.
++                if result is None:
++                    for prompt, material, output_schema in retained_bindings:
++                        result = recover_contract_descriptions(runner, task, op, prompt, material,
++                                                               output_schema, verify, criteria)
++                        if result is not None:
++                            break
++                if result is None:
++                    result = runner.perform("author", task, instructions, sources, schema, verify, criteria=criteria, repair=repair, **retry)
+     if prior is None:
+         return result
+     merged = {key: value for key, value in result.items() if key != "receipt_sha256"}
+@@ -1270,6 +1303,9 @@ def contract_identifier_fields(contract, issues):
+     for issue in issues:
+         kind, _, detail = issue.partition(":")
+         name, _, _ = detail.partition(":")
++        if kind == "SWE3_CONTRACT_DESCRIPTION" and name in ("concurrency", "effects") and name in contract:
++            fields.add(name)
++            continue
+         if kind == "SWE3_CONTRACT_DESTINATION_REGISTER" and "effects" in contract:
+             fields.add("effects")
+             continue
+@@ -1453,6 +1489,52 @@ def recover_contract_identifiers(runner, task, op, signature, code, instructions
+     return result
+ 
+ 
++def recover_contract_descriptions(runner, task, op, instructions, sources, schema, verify, criteria):
++    """Repair just the incomplete descriptions of an otherwise valid retained contract."""
++    prefix = "SWE3_CONTRACT_DESCRIPTION:"
++
++    def incomplete_only(doc):
++        issues = verify(doc)
++        if issues and all(issue.startswith(prefix) for issue in issues):
++            return []
++        return ["SWE3_CONTRACT_DESCRIPTION_RECOVERY_SCOPE"]
++
++    retained = runner.perform("author", task, instructions, sources, schema, incomplete_only,
++                              criteria=criteria, proposal_only=True, include_retained_author_receipt=True)
++    if not retained or "receipt_sha256" not in retained:
++        return None
++    original = retained["answer"]
++    fields = contract_identifier_fields(original, verify(original))
++    if not fields:
++        return None
++
++    def verify_patch(patch):
++        if set(patch) != set(fields) or any(original[field] == patch[field] for field in fields):
++            return ["SWE3_CONTRACT_DESCRIPTION_RECOVERY_SCOPE:change only the identified incomplete fields"]
++        return verify({**original, **patch})
++
++    correction = runner.perform(
++        "author", "fill-contract-descriptions-" + op,
++        "Complete the identified incomplete behavioral descriptions using the supplied source and accepted "
++        "architecture. Explain the actual effects and concurrency responsibilities, including when a "
++        "constraint is absent. Preserve the other fields of the retained contract.",
++        [*sources, tasks.source("retained-operation-contract", original),
++         tasks.source("retained-operation-contract-receipt", retained["receipt_sha256"])],
++        tasks.obj(**{field: schema["properties"][field] for field in fields}), verify_patch,
++        criteria=criteria, reserve=1500,
++    )
++    body = {key: value for key, value in retained.items() if key != "receipt_sha256"}
++    body.update(answer={**original, **correction["answer"]},
++                prior_description_receipt=retained["receipt_sha256"],
++                description_repair_receipt=correction["receipt_sha256"])
++    result = {**body, "receipt_sha256": tasks.identity(body)}
++    tasks.save(runner.run / "tasks" / task / (result["key"] + ".json"), result)
++    recovery = getattr(runner, "draft_recovery", None)
++    if recovery and recovery.scope:
++        recovery.completed(result["key"], result["receipt_sha256"])
++    return result
++
++
+ def derived_trace_issues(item, scenario):
+     if item["requirements"] or (scenario and re.search(rf"\b{re.escape(scenario)}\b", item["authority"])):
+         return []
+diff --git a/factory/python/forge_factory/lrtx/swe3_disposition.py b/factory/python/forge_factory/lrtx/swe3_disposition.py
+index ef9f6a583149cfa27c6617a4906118714c8f9bad..4f09f03066bdde57bb030243df411775a151bd32 100644
+--- a/factory/python/forge_factory/lrtx/swe3_disposition.py
++++ b/factory/python/forge_factory/lrtx/swe3_disposition.py
+@@ -95,7 +95,7 @@ def rework_handoff(root, order, active):
+     from .swe3_handoff import review_profile
+ 
+     version = order.get("latent_finding_reconciliation_version")
+-    if "latent_finding_reconciliation_version" in order and (type(version) is not int or version not in (1, 2)):
++    if "latent_finding_reconciliation_version" in order and (type(version) is not int or version not in (1, 2, 3)):
+         raise ValueError("SWE3_HANDOFF_PREEXISTING_FINDING_VERSION_UNBOUND")
+     history = rework_history(root, order)
+     initial = read(root / "stages/independent_review.json")["evidence"]
+@@ -144,13 +144,25 @@ def rework_handoff(root, order, active):
+             or inspection["sha256"] != decision["inspected"]
+         ):
+             raise ValueError("SWE3_HANDOFF_REWORK_ATTEMPT_UNVERIFIED:" + str(number))
++        from . import swe3_batch_rework as batch
++
++        prior_snapshot = (root / active_revision) / "baselines" / baseline
++        candidate_snapshot = trial / "baselines" / decision["trial"]
++        if decision.get("comparison_kind") == batch.KIND:
++            criteria = review_profile()
++            current = assessed(prior_snapshot, active_inspection, criteria)
++            revised = assessed(candidate_snapshot, inspection["evidence"], criteria)
++            batch.verify_comparison(root, order, criteria, root / active_revision, trial,
++                                    current, revised, active_inspection, inspection["evidence"], decision, number)
++        elif order.get("batch_rework_version") == 1:
++            batch.verify_single_boundary(root, order, trial, prior_snapshot, candidate_snapshot, decision)
+         if "editorial_closure" in decision:
+             verify_editorial_rework(root, order, active_inspection, inspection["evidence"],
+                                    (root / active_revision) / "baselines" / baseline,
+                                    trial / "baselines" / decision["trial"], decision)
+-        if "preexisting_findings" in decision and (version not in (1, 2) or "editorial_closure" in decision):
++        if "preexisting_findings" in decision and (version not in (1, 2, 3) or "editorial_closure" in decision):
+             raise ValueError("SWE3_HANDOFF_PREEXISTING_FINDING_VERSION_UNBOUND:" + str(number))
+-        if "preexisting_findings" in decision or (version in (1, 2) and decision["accepted"]):
++        if "preexisting_findings" in decision or (version in (1, 2, 3) and decision["accepted"]):
+             from . import swe3_latent_findings as latent
+ 
+             prior_snapshot = (root / active_revision) / "baselines" / baseline
+@@ -604,7 +616,22 @@ def verified_partial_spec_origin(root, order, operation, revised, checkpoint, bu
+         previous = stage(parent, "specification").get(operation, {})
+         if (corrected == revised and corrected.get("revision_receipt")
+                 and previous.get("revision_receipt") != corrected["revision_receipt"]):
+-            group, target, _ = decision["finding"].split("/")
++            component = None
++            component_finding = decision["finding"]
++            from . import swe3_batch_rework as batch
++
++            if decision.get("comparison_kind") == batch.KIND:
++                proof_key = (root, "batch-proof", decision["decision_sha256"])
++                if proof_key not in assessments:
++                    assessments[proof_key] = batch.verify_comparison(
++                        root, order, criteria, parent, trial, old, new, stage(parent, "independent_review"),
++                        stage(trial, "independent_review"), decision, number,
++                    )
++                component = next((row for row in assessments[proof_key] if row["operation"] == operation), None)
++                if component is None or component["specification"] != corrected:
++                    return None
++                component_finding = component["finding"]
++            group, target, _ = component_finding.split("/")
+             if group != "items" or not decision.get("target_closed") or decision.get("editorial_closure"):
+                 return None
+             if (old_catalog["items"].get(target, {}).get("operation") != operation
+@@ -630,14 +657,16 @@ def verified_partial_spec_origin(root, order, operation, revised, checkpoint, bu
+             if (old_files.get(old_contract["path"]) != old_contract["source_sha256"]
+                     or new_files.get(new_contract["path"]) != new_contract["source_sha256"]):
+                 return None
+-            if decision["finding"] not in old_gaps - new_gaps:
++            if component_finding not in old_gaps - new_gaps:
+                 return None
+-            original_finding = next(row for row in old["findings"] if row["finding_id"] == decision["finding"])
+-            if not replay_amendment(parent, baseline, corrected, decision, original_finding):
++            original_finding = next(row for row in old["findings"] if row["finding_id"] == component_finding)
++            if component is None and not replay_amendment(parent, baseline, corrected, decision, original_finding):
+                 return None
+             origin = {"decision": decision["decision_sha256"], "parent": baseline, "trial": decision["trial"],
+                       "inspection": new["inspection_sha256"], "specification_receipt": revised["receipt_sha256"],
+-                      "finding": decision["finding"]}
++                      "finding": component_finding}
++            if component is not None:
++                origin["batch_component"] = component["sha256"]
+             origin_contract = {key: new_contract[key] for key in dependency_fields}
+             origin["contract"] = identity(origin_contract)
+         parent, baseline = trial, decision["trial"]
+diff --git a/factory/python/forge_factory/lrtx/swe3_latent_findings.py b/factory/python/forge_factory/lrtx/swe3_latent_findings.py
+index 2c59da214f2513ec86f43dfcdd71bfffeac87a44..c54093ff1a17b69d7d2f915e1a06376adf047dd8 100644
+--- a/factory/python/forge_factory/lrtx/swe3_latent_findings.py
++++ b/factory/python/forge_factory/lrtx/swe3_latent_findings.py
+@@ -16,6 +16,8 @@ from .swe2_acceptance import identity, read
+ INTERFACE = 'workproducts/SWE.3/operation_interfaces.json'
+ CRITERION = 'S3-SP-01'
+ SCHEMA = 'forge-c/swe3-preexisting-finding/1'
++BOUNDARY_CRITERION = 'S3-DD-05'
++BOUNDARY_SCHEMA = 'forge-c/swe3-preexisting-boundary-finding/1'
+ OUTCOME = 'Independently verified closure with separately confirmed pre-existing findings retained'
+ 
+ 
+@@ -153,12 +155,107 @@ def confirm_whole_decision(runner, criteria, entry):
+     return {**proof, 'sha256': identity(proof)}
+ 
+ 
++def boundary_parent_evidence(order, parent, trial, old, new, old_manifest, new_manifest, target, defect, assigned_op):
++    """Collect unchanged boundary views, specifications and approved operation authorities."""
++    from .swe3_design import op_material
++    from .swe3_sources import open_sources
++
++    description = ' '.join(defect[field] for field in ('quotation', 'evaluation', 'action'))
++    operations = {old['items'][target]['operation']}
++    operations.update(name for name in old['operations'] if re.search(r'\b' + re.escape(name) + r'\b', description))
++    operations.update(item['operation'] for name, item in old['items'].items()
++                      if re.search(r'(?<![A-Za-z0-9_-])' + re.escape(name) + r'(?![A-Za-z0-9_-])', description))
++    if assigned_op in operations:
++        return None
++    items = lambda catalog: {key: value for key, value in catalog['items'].items() if value['operation'] in operations}
++    if items(old) != items(new):
++        return None
++    bundle = open_sources(Path(order['architecture']), Path(order['source']))
++    if bundle['handoff']['receipt_sha256'] != order['input_receipt']:
++        return None
++    units = {unit['id']: unit for unit in order['units']}
++    authority = {}
++    contracts = {}
++    affected_units = set()
++    for operation in sorted(operations):
++        contract = old['operations'][operation]
++        uid = old['items'][target]['unit'] if operation == old['items'][target]['operation'] else contract.get('id')
++        unit = units.get(uid)
++        code = bundle['catalog'].get(operation)
++        if (unit is None or operation not in {row['operation'] for row in unit['operations']} or not code
++                or any(contract[field] != code[key] for field, key in (
++                    ('path', 'path'), ('locator', 'locator'), ('source_sha256', 'sha256')))):
++            return None
++        if any(manifest['files'].get(contract['path']) != contract['source_sha256']
++               for manifest in (old_manifest,new_manifest)):
++            return None
++        operation_authority = op_material(bundle, unit, operation)
++        if not operation_authority:
++            return None
++        authority[operation] = operation_authority
++        contracts[operation] = contract
++        affected_units.add(uid)
++    views = {}
++    for uid in sorted(affected_units):
++        selected = {name: view for name, view in old['views'].items() if name.startswith(uid + '-')}
++        if not selected:
++            return None
++        for name, view in selected.items():
++            path = view['path']
++            if any(manifest['files'].get(path) != view['sha256'] for manifest in (old_manifest,new_manifest)):
++                return None
++            files = [snapshot / path for snapshot in (parent,trial)]
++            if any(file.is_symlink() or not file.is_file() or not file.resolve().is_relative_to(snapshot.resolve())
++                   or sha256_file(file) != view['sha256'] for file, snapshot in zip(files, (parent,trial))):
++                return None
++            views[name] = {**view, 'plantuml': files[0].read_text()}
++    return {'architecture_receipt': order['input_receipt'], 'units': [units[uid] for uid in sorted(affected_units)],
++            'contracts': contracts, 'unit_specifications': items(old), 'views': views, 'operation_authority': authority}
++
++
++def boundary_confirmation_sources(sources, evidence):
++    """Transmit every original evidence byte once, with an explicit reference inventory."""
++    unique = {source['sha256']: source for source in sources}
++    added = []
++
++    def reference(path, value):
++        candidate = tasks.source(path, value)
++        previous = unique.get(candidate['sha256'])
++        if previous is None:
++            unique[candidate['sha256']] = candidate
++            added.append(candidate)
++            previous = candidate
++        elif previous['text'] != candidate['text']:
++            raise ValueError('SWE3_PREEXISTING_BOUNDARY_SOURCE_DIGEST_CONFLICT')
++        return {'source': previous['path'], 'sha256': previous['sha256']}
++
++    contracts = {name: reference('parent-operation-contract-' + name, contract)
++                 for name, contract in sorted(evidence['contracts'].items())}
++    items = {name: reference('parent-unit-specification-' + name, item)
++             for name, item in sorted(evidence['unit_specifications'].items())}
++    views = {name: {**{field: value for field, value in view.items() if field != 'plantuml'},
++                    'plantuml': reference('parent-plantuml-' + name, view['plantuml'])}
++             for name, view in sorted(evidence['views'].items())}
++    authority = {}
++    for operation, rows in sorted(evidence['operation_authority'].items()):
++        authority[operation] = []
++        for row in rows:
++            ref = reference('parent-authority-' + row['sha256'], row['text'])
++            if ref['sha256'] != row['sha256']:
++                raise ValueError('SWE3_PREEXISTING_BOUNDARY_SOURCE_DIGEST_CONFLICT')
++            authority[operation].append({'path': row['path'], 'sha256': row['sha256'], 'source': ref['source']})
++    inventory = {'architecture_receipt': evidence['architecture_receipt'], 'units': evidence['units'],
++                 'contracts': contracts, 'unit_specifications': items, 'views': views, 'operation_authority': authority}
++    return [*sources, tasks.source('frozen-parent-boundary-evidence', inventory), *added]
++
++
+ def basis(root, order, criteria, parent, trial, old_inspection, new_inspection,
+           current, revised, assigned, plan):
+     """Return exact, source-bound confirmation inputs for every newly exposed hold."""
+     from . import swe3_disposition as gate
+ 
+-    if (order.get('acceptance_evidence_version') != 1 or type(order.get('latent_finding_reconciliation_version')) is not int or order['latent_finding_reconciliation_version'] not in (1, 2)
++    version = order.get('latent_finding_reconciliation_version')
++    if (order.get('acceptance_evidence_version') != 1 or type(version) is not int or version not in (1, 2, 3)
+             or criteria['sha256'] != order['criteria_sha256']
+             or plan['action'] not in {'USPEC', 'SPLIT_USPEC'}
+             or assigned['group'] != 'items' or plan['target'] != assigned['scope_id']):
+@@ -205,7 +302,7 @@ def basis(root, order, criteria, parent, trial, old_inspection, new_inspection,
+     results = []
+     for key in sorted(introduced):
+         row = new_rows[key]
+-        if order['latent_finding_reconciliation_version'] == 2 and key == f'whole/whole/{WHOLE_CRITERION}':
++        if version >= 2 and key == f'whole/whole/{WHOLE_CRITERION}':
+             entry = whole_decision_basis(order, criteria, parent, trial, old_inspection, new_inspection,
+                                          current, revised, assigned, old, new, row, old_manifest, new_manifest)
+             if entry is None:
+@@ -214,7 +311,9 @@ def basis(root, order, criteria, parent, trial, old_inspection, new_inspection,
+             continue
+         uid = row['scope_id']
+         target = row['target']
+-        if (key != f'units/{uid}/{CRITERION}' or row['group'] != 'units'
++        boundary = version >= 3 and key == f'units/{uid}/{BOUNDARY_CRITERION}'
++        criterion = BOUNDARY_CRITERION if boundary else CRITERION
++        if (key != f'units/{uid}/{criterion}' or row['group'] != 'units'
+                 or row['classification'] != 'TECHNICAL' or row['work_product'] != 'USPEC'
+                 or row['status'] != 'FINDING' or target in changed or target not in old['items']):
+             return []
+@@ -224,8 +323,8 @@ def basis(root, order, criteria, parent, trial, old_inspection, new_inspection,
+                 or sum(other.get('statement') == row['quotation'] for other in old['items'].values()) != 1
+                 or sum(other.get('statement') == row['quotation'] for other in new['items'].values()) != 1):
+             return []
+-        old_verdict = old_inspection['verdicts']['units'][uid][CRITERION]
+-        new_verdict = new_inspection['verdicts']['units'][uid][CRITERION]
++        old_verdict = old_inspection['verdicts']['units'][uid][criterion]
++        new_verdict = new_inspection['verdicts']['units'][uid][criterion]
+         defect={field:row[field] for field in ('classification','work_product','target','quotation','evaluation','action')}
+         if (old_verdict['status'] not in ('PASS','JUSTIFIED') or new_verdict['receipt'] != row['receipt']
+                 or any(new_verdict.get(field)!=value for field,value in defect.items())
+@@ -254,7 +353,7 @@ def basis(root, order, criteria, parent, trial, old_inspection, new_inspection,
+             return []
+         excerpt = '\n'.join(lines[first-1:last])
+         record = {
+-            'schema': SCHEMA, 'order': order['order_sha256'], 'criteria': criteria['sha256'],
++            'schema': BOUNDARY_SCHEMA if boundary else SCHEMA, 'order': order['order_sha256'], 'criteria': criteria['sha256'],
+             'profile': order['profile_sha256'], 'assigned_finding': assigned['finding_id'],
+             'parent': old_inspection['baseline'], 'trial': new_inspection['baseline'],
+             'parent_inspection': current['inspection_sha256'], 'candidate_inspection': revised['inspection_sha256'],
+@@ -262,7 +361,15 @@ def basis(root, order, criteria, parent, trial, old_inspection, new_inspection,
+             'source_sha256': digest, 'source_locator': contract['locator'], 'parent_approval': old_verdict['receipt'],
+             'candidate_finding': row['receipt'], 'candidate_defect': defect, 'quotation': row['quotation'],
+         }
+-        results.append((record, item, contract, excerpt))
++        if boundary:
++            evidence = boundary_parent_evidence(order, parent, trial, old, new, old_manifest, new_manifest,
++                                                target, defect, assigned_op)
++            if evidence is None:
++                return []
++            record['parent_boundary_evidence_sha256'] = identity(evidence)
++            results.append((record, item, contract, excerpt, evidence))
++        else:
++            results.append((record, item, contract, excerpt))
+     return results
+ 
+ 
+@@ -272,7 +379,8 @@ def confirm(runner, criteria, entry):
+ 
+     if entry[0]['schema'] == WHOLE_SCHEMA:
+         return confirm_whole_decision(runner, criteria, entry)
+-    record,item,contract,excerpt = entry
++    boundary = entry[0]['schema'] == BOUNDARY_SCHEMA
++    record,item,contract,excerpt = entry[:4]
+     task = 'inspect-preexisting-finding-' + identity(record)[:16]
+     prompt = ('Evaluate this specific USPEC from the original frozen parent under the supplied unit specification '
+               'criterion. Determine independently whether its exact statement bundles independently failing '
+@@ -281,18 +389,49 @@ def confirm(runner, criteria, entry):
+               'the actual statement and source. If the reported defect is about another quality property, return '
+               'NOT_CONFIRMED even if you independently notice a different atomicity problem. Return the exact '
+               'quotation, defect kind and concise explanation of the same or differing defect.')
+-    schema = tasks.obj(status={'enum':['CONFIRMED','NOT_CONFIRMED']},
+-                       defect_kind={'enum':['ATOMICITY','OTHER']},quotation={'enum':[item['statement']]},evaluation={'type':'string','minLength':1})
++    defect_kind = 'ATOMICITY'
++    criterion = CRITERION
++    if boundary:
++        defect_kind = 'BOUNDARY_EVIDENCE'
++        criterion = BOUNDARY_CRITERION
++        prompt = ('Independently assess the exact candidate-reported unit boundary defect against the original '
++                  'frozen parent USPEC, operation contract, sealed delivered implementation and approved source '
++                  'and architecture evidence. Confirm only if the same detection, error reporting, reaction or '
++                  'precondition responsibility defect was already present at the same unchanged target and '
++                  'quotation. A distinct safety issue, inadequate source support, or any ambiguity must be '
++                  'NOT_CONFIRMED. Confirmation preserves the defect as a mandatory candidate finding. '
++                  'Use the boundary evidence inventory to locate each complete original source; an identical '
++                  'content digest may refer to a single shared source. '
++                  'Return the exact statement, defect kind, concise independent judgment and a contiguous '
++                  'quotation from the named original implementation, operation contract or boundary evidence '
++                  'that supports the interpretation of the original defect.')
++    schema_properties = {'status': {'enum':['CONFIRMED','NOT_CONFIRMED']},
++                         'defect_kind': {'enum':[defect_kind,'OTHER']},
++                         'quotation': {'enum':[item['statement']]},
++                         'evaluation': {'type':'string','minLength':1}}
++    sources = [tasks.source('parent-finding-binding',record),tasks.source('candidate-reported-defect',record['candidate_defect']),
++               tasks.source('frozen-parent-uspec',item),tasks.source('frozen-parent-operation-contract',contract),
++               tasks.source('sealed-delivered-function',excerpt)]
++    boundary_quotes = {}
++    if boundary:
++        sources = boundary_confirmation_sources(sources, entry[4])
++        paths = tuple(source['path'] for source in sources if source['path'] not in {
++            'parent-finding-binding', 'candidate-reported-defect', 'frozen-parent-uspec', 'frozen-parent-boundary-evidence',
++        })
++        boundary_quotes = {source['path']: ' '.join(source['text'].split()) for source in sources if source['path'] in paths}
++        schema_properties.update(evidence_source={'enum':list(paths)}, evidence_quotation={'type':'string','minLength':8})
++    schema = tasks.obj(**schema_properties)
+     def verify(answer):
+         if (answer['quotation'] != item['statement'] or not answer['evaluation'].strip()
+-                or answer['status']=='CONFIRMED' and answer['defect_kind']!='ATOMICITY'):
++                or answer['status']=='CONFIRMED' and answer['defect_kind']!=defect_kind):
+             return ['SWE3_PREEXISTING_FINDING_PARENT_QUOTE_REQUIRED']
++        if boundary and answer['status']=='CONFIRMED':
++            quote = ' '.join(answer.get('evidence_quotation','').split())
++            if len(quote) < 8 or quote not in boundary_quotes.get(answer.get('evidence_source'), ''):
++                return ['SWE3_PREEXISTING_BOUNDARY_EVIDENCE_QUOTE_REQUIRED']
+         return []
+-    receipt = runner.perform('inspector',task,prompt,
+-        [tasks.source('parent-finding-binding',record),tasks.source('candidate-reported-defect',record['candidate_defect']),
+-         tasks.source('frozen-parent-uspec',item),
+-         tasks.source('frozen-parent-operation-contract',contract),tasks.source('sealed-delivered-function',excerpt)],
+-        schema,verify,criteria=[check_lists(criteria)[CRITERION]],reserve=1500)
++    receipt = runner.perform('inspector',task,prompt,sources,
++        schema,verify,criteria=[check_lists(criteria)[criterion]],reserve=1500)
+     if receipt['answer']['status'] != 'CONFIRMED':
+         return None
+     if receipt['role'] != 'swe3-inspector' or receipt['model'] != runner.roles['inspector']:
+diff --git a/factory/python/forge_factory/lrtx/swe3_order.py b/factory/python/forge_factory/lrtx/swe3_order.py
+index 2262efd0cb45b69a75a9b0269badfd765b620f09..9572a9d81e68feb7d4e171afba0002ab22b96ffe 100644
+--- a/factory/python/forge_factory/lrtx/swe3_order.py
++++ b/factory/python/forge_factory/lrtx/swe3_order.py
+@@ -112,11 +112,13 @@ def graph(order_dir, profile_id, through="handoff"):
+     return "\n".join(["digraph swe3_vendor_design {", *edges, "}"]), nodes
+ 
+ 
+-def prepare(wo, arch, profile_id, *, pilot=(), through="handoff", previous=None, state=None):
++def prepare(wo, arch, profile_id, *, pilot=(), through="handoff", previous=None, state=None, batch_rework=False):
+     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{1,120}", wo) or through not in STAGES:
+         raise ValueError("SWE3_INVALID_ORDER")
+     if not pilot and through != "handoff":
+         raise ValueError("SWE3_PRODUCT_ORDER_REQUIRES_ALL_STAGES")
++    if type(batch_rework) is not bool or batch_rework and (pilot or through != "handoff"):
++        raise ValueError("SWE3_BATCH_REWORK_REQUIRES_FULL_STAGED_ORDER")
+     parent = state or (state_dir() / "workorders")
+     root, arch = parent / wo, Path(arch).resolve()
+     upstream = accepted_architecture(arch)
+@@ -248,9 +250,11 @@ def prepare(wo, arch, profile_id, *, pilot=(), through="handoff", previous=None,
+         "total_operations": len(bundle["functions"]),
+         "scope_count": sum(len(u["operations"]) for u in units),
+     }
++    if batch_rework:
++        body["batch_rework_version"] = 1
+     if staged:
+         body["staged_review_version"] = STAGED_REVIEW_VERSION
+-        body["latent_finding_reconciliation_version"] = 2
++        body["latent_finding_reconciliation_version"] = 3
+         body["split_cardinality_version"] = 2
+         body["assumption_binding_version"] = 1
+         body["rework_parent_allocation_version"] = 1
+@@ -273,12 +277,15 @@ def load_order(root):
+     version = d.get("latent_finding_reconciliation_version")
+     split_version = d.get("split_cardinality_version")
+     assumption_version = d.get("assumption_binding_version")
++    batch_version = d.get("batch_rework_version")
+     allocation_version = d.get("rework_parent_allocation_version")
+     recovery_version = d.get("rework_draft_recovery_version")
+     if (
+-        "latent_finding_reconciliation_version" in d and (type(version) is not int or version not in (1, 2))
++        "latent_finding_reconciliation_version" in d and (type(version) is not int or version not in (1, 2, 3))
+         or "split_cardinality_version" in d and (type(split_version) is not int or split_version != 2)
+         or "assumption_binding_version" in d and (type(assumption_version) is not int or assumption_version != 1)
++        or "batch_rework_version" in d and (type(batch_version) is not int or batch_version != 1
++            or d.get("staged_review_version") != 1 or d.get("pilot_operations") != [] or d.get("through") != "handoff")
+         or "rework_parent_allocation_version" in d and (type(allocation_version) is not int or allocation_version != 1)
+         or "rework_draft_recovery_version" in d and (type(recovery_version) is not int or recovery_version != 1)
+         or identity({k: v for k, v in d.items() if k != "order_sha256"}) != d["order_sha256"]
+diff --git a/factory/python/forge_factory/lrtx/swe3_review.py b/factory/python/forge_factory/lrtx/swe3_review.py
+index 9b817f1af704821694bb27f05a19c0dfc9b77319..149079ef22be06ec8ebbe8512a1b627457acc512 100644
+--- a/factory/python/forge_factory/lrtx/swe3_review.py
++++ b/factory/python/forge_factory/lrtx/swe3_review.py
+@@ -395,6 +395,8 @@ def inspect(runner, scope, checks, inputs, *, batch=8, first=1, guided=False, cr
+         paired_correction = any(s["path"] == "assigned-local-correction-and-regression-evidence" for s in evidence)
+         source_by_reference = {f"E{index:02d}": source["path"] for index, source in enumerate(evidence, 1)}
+         source_paths = set(source_by_reference.values())
++        unit_iq_findings = next((json.loads(s["text"]) for s in evidence
++                                 if s["path"] == "unit-IQ-findings"), ())
+         inherited_bindings = next((json.loads(s["text"]) for s in evidence if s["path"] == ASSUMPTION_BINDINGS), None)
+         fingerprint_scopes = next((json.loads(s["text"]) for s in evidence
+                                    if s["path"] == "verified-C-fingerprint-scopes"), {})
+@@ -512,6 +514,19 @@ def inspect(runner, scope, checks, inputs, *, batch=8, first=1, guided=False, cr
+                         and row["classification"] in {"TECHNICAL", "SAFETY"} and '"status":"FINDING"' in quote):
+                     errors.append(f"SWE3_METHOD_FINDING_DUPLICATE:{key}:cite the underlying evidence for a new defect. "
+                                   "Keep the existing method finding at its assigned scope.")
++                if (key == "S3-RV-01" and finding and body_quote and cited_source == "unit-IQ-findings"
++                        and row["work_product"] == "USPEC" and any(
++                            prior.get("status") == "FINDING"
++                            and row["target"] == prior.get("unit_specification")
++                            and row["classification"] == prior.get("classification")
++                            and row["action"] == prior.get("action")
++                            and quote in " ".join(prior["action"].split())
++                            for prior in unit_iq_findings
++                        )):
++                    errors.append("SWE3_REVIEW_IQ_FINDING_DUPLICATE:S3-RV-01:the same correction is already "
++                                  "assigned to the individual specification. Judge whether the existing review "
++                                  "accurately identified and recorded the defect. Cite a separate review-evidence "
++                                  "defect if one exists; the individual finding remains open.")
+                 if key == VENDOR_NAMING_PROPERTY and VENDOR_NAMING_EVIDENCE in source_paths and not finding:
+                     if row["status"] != "JUSTIFIED" or cited_source != VENDOR_NAMING_EVIDENCE:
+                         errors.append(f"SWE3_NAMING_DISPOSITION_EVIDENCE:{key}:cite the owner evidence for the unchanged deviation.")
+@@ -898,11 +913,13 @@ def prior_operation_contracts(root, previous, unit, operation):
+ 
+ 
+ def equivalent_design_sources(runner, unit, op, operation):
+-    if (not isinstance(runner, tasks.TaskRunner) or not runner.previous
+-            or "design_receipt" not in operation or "detailed_design" not in operation):
++    if not isinstance(runner, tasks.TaskRunner):
++        return ()
++    previous = runner.previous or getattr(runner, "design_previous", None)
++    if not previous or "design_receipt" not in operation or "detailed_design" not in operation:
+         return ()
+     old_ids = dict.fromkeys(
+-        receipt["receipt_sha256"] for receipt in prior_operation_contracts(runner.run, runner.previous, unit["id"], op)
++        receipt["receipt_sha256"] for receipt in prior_operation_contracts(runner.run, previous, unit["id"], op)
+         if receipt["answer"] == operation["detailed_design"] and receipt["receipt_sha256"] != operation["design_receipt"]
+     )
+     return tuple((receipt, tasks.source("unit-design", {**operation, "design_receipt": receipt})) for receipt in old_ids)
+@@ -1530,6 +1547,15 @@ def unit_decision_evidence(ws, checks, uid, *, group="units"):
+ def unit_rework_evidence(rework, uid, items, methods, baseline):
+     if not rework:
+         return None
++    if "batch" in rework:
++        rows = []
++        for component in rework["batch"]:
++            evidence = unit_rework_evidence(component["stamp"], uid, items, methods, baseline)
++            if evidence:
++                rows.append({**evidence, "local_baseline": component["baseline"],
++                             "local_proof": component["proof"], "local_verdict": component["local_verdict"],
++                             "local_review": component["local_review"]})
++        return {"ordered_local_corrections": rows} if rows else None
+     finding = rework["finding"]
+     group, scope, check = finding["group"], finding["scope_id"], finding["check"]
+     if not (group == "items" and scope in items or group in {"sets", "methods", "units"} and scope == uid):
+@@ -1550,6 +1576,13 @@ def unit_rework_evidence(rework, uid, items, methods, baseline):
+ def unit_correction_review(rework, uid, items, methods, baseline, original_sources):
+     trial = unit_rework_evidence(rework, uid, items, methods, baseline) if rework else None
+     if trial:
++        if "ordered_local_corrections" in trial:
++            return (
++                " Evaluate every currently assigned correction from the paired original, local and integrated evidence. "
++                "Report missing or conflicting evidence for any correction. Other open issues retain their own findings. "
++                "The complete regression comparison and accept or reject disposition are outputs of the next automated phase gate.",
++                tasks.source("assigned-local-correction-and-regression-evidence", trial),
++            )
+         return (
+             " Evaluate verification of the currently assigned correction from the paired evidence. "
+             "Report missing or conflicting local evidence for this correction. Other open issues keep their own findings. "
+@@ -1731,7 +1764,11 @@ def handoff_controls(root, checkpoint, order, profile):
+             )
+ 
+ 
+-def review_all(ws, root, order, bundle, profile, runner, tools, progress, *, rework=None, on_item=None):
++def review_all(ws, root, order, bundle, profile, runner, tools, progress, *, rework=None, on_item=None, proof_unit=None):
++    if proof_unit is not None and (not getattr(runner, "local_receipts_only", False)
++            or order.get("batch_rework_version") != 1 or not rework or "batch" not in rework
++            or on_item is not None or proof_unit not in {u["id"] for u in order["units"]}):
++        raise ValueError("SWE3_BATCH_UNIT_PROOF_SCOPE_INVALID")
+     table = check_lists(profile)
+     architecture = bundle["handoff"]["design"]
+     assumptions = architecture["upstream_assumptions"]
+@@ -1767,6 +1804,8 @@ def review_all(ws, root, order, bundle, profile, runner, tools, progress, *, rew
+                  findings=displayed.count("FINDING"), **context)
+ 
+     for u in order["units"]:
++        if proof_unit is not None and u["id"] != proof_unit:
++            continue
+         data = unit_evidence(ws, u)
+         if check_ownership:
+             ownership[u["id"]] = {
+@@ -1936,6 +1975,8 @@ def review_all(ws, root, order, bundle, profile, runner, tools, progress, *, rew
+             "view_fingerprints": {view: identity(content) for view, content in data["views"].items()},
+             "implementation_fingerprints": tools["by_unit"][u["id"]].get("source_files", {}),
+         }
++    if proof_unit is not None:
++        return {"items": item_reviews, "methods": support_reviews, "units": unit_reviews}
+     architecture_inputs, phase_tools, global_sources = whole_global_inputs(ws, order, bundle, tools)
+     for uid, u in unit_summaries.items():
+         global_sources.append(tasks.source(uid, u))
+diff --git a/factory/python/forge_factory/lrtx/swe3_rework.py b/factory/python/forge_factory/lrtx/swe3_rework.py
+index bae96c537ab32305c6b0220aa91fdecb2e13c489..922317ec5d07f266f226a2c4009dba0eb861d91a 100644
+--- a/factory/python/forge_factory/lrtx/swe3_rework.py
++++ b/factory/python/forge_factory/lrtx/swe3_rework.py
+@@ -270,19 +270,34 @@ def write_stage(path, order, name, evidence):
+     )
+ 
+ 
+-def copy_candidate(ws, root, active, number):
++def copy_candidate(ws, root, active, number, *, path=None):
+     previous = root / active["root"] if active["root"] else root
+     original_ws = previous.parent / "workspace"
+-    path = root / "revisions" / f"{number:05d}"
++    path = path if path is not None else root / "revisions" / f"{number:05d}"
+     work = path / "workspace"
+     detail = path / "detailed-design"
++    if (path / "single-archive-intent.json").exists():
++        from . import swe3_batch_rework as batch
++
++        selection = batch.checked(path / "batch-selection.json", root)
++        batch.archive_candidate(path, root, selection, "single", start=False)
+     if (
+         (detail / "editing.json").is_file()
+         and not (detail / "authored-candidate.json").is_file()
+         and not (detail / "validated-candidate.json").is_file()
+     ):
+-        # A previous invocation stopped during mutation. Preserve the partial trial and replay from the same parent.
+-        path.rename(path.with_name(path.name + "-interrupted-" + uuid4().hex))
++        # Preserve the frozen batch decision and independently reviewed components when
++        # retrying the ordinary fallback. Legacy single trials keep their archive layout.
++        if (path / "batch-selection.json").exists():
++            from . import swe3_batch_rework as batch
++
++            selection = batch.checked(path / "batch-selection.json", root)
++            fallback = batch.checked(path / "batch-fallback.json", root)
++            if fallback["selection"] != selection["sha256"]:
++                raise ValueError("SWE3_BATCH_FALLBACK_UNBOUND")
++            batch.archive_candidate(path, root, selection, "single")
++        else:
++            path.rename(path.with_name(path.name + "-interrupted-" + uuid4().hex))
+     if not (path / "copy-complete.json").is_file():
+         if path.exists():
+             # Only an unadmitted copy may be started again; retain any unexpected published or reviewed work.
+@@ -1066,6 +1081,110 @@ def record_early_decision(detail, state, target, proof, ledger_path):
+     tasks.save(ledger_path, state)
+ 
+ 
++def verify_repair_plan(answer, permitted, effort, bundle):
++    if answer["target"] not in permitted.get(answer["action"], set()):
++        return ["SWE3_CHECKLIST_TARGET:select one supplied exact target for the chosen action"]
++    if answer["action"] == "CONTRACT":
++        source = bundle["catalog"][answer["target"]]
++        current = effort / source["path"]
++        if current.is_file() and sha256_file(current) == source["sha256"]:
++            return design.contract_return_claim_issues(source["text"], answer["correction"], answer["expected_check"])
++    return []
++
++
++def plan_repair(current_ws, effort, order, bundle, criteria, local, finding, state, number, *, joined_scope=None, validator=None):
++    """Use the native checklist and exact scope for a single proposed repair."""
++    target = finding["finding_id"]
++    interfaces, permitted = inputs_for(current_ws, order, finding, bundle)
++    view_targets = assigned_view_targets(finding, interfaces["views"])
++    repair_brief = item_repair_brief(finding, interfaces, criteria)
++    joined_material = []
++    if joined_scope:
++        permitted = {"VIEW": {joined_scope["view"]}}
++        joined_material = [tasks.source("verified-local-repairs", joined_scope)]
++    options = {k: sorted(v) for k, v in permitted.items() if v}
++    comparisons = previous_attempts(state["history"], target)
++    split = "SPLIT_USPEC" in options
++    split_count = assigned_split_count(finding, version=order.get("split_cardinality_version", 1)) if split else 2
++    grouped_addition = any(set_addition_cases(finding, op) for op in permitted.get("ADD_USPEC", ()))
++    plan_schema = scoped_checklist_schema(options)
++
++    verify_plan = (validator(permitted, effort, bundle) if validator is not None
++                   else lambda answer: verify_repair_plan(answer, permitted, effort, bundle))
++
++    plan = local.perform(
++        "author",
++        "finding-checklist-" + identity(target)[:16],
++        "Plan one localized correction for the inspector's finding. Use the supplied quote and source locator "
++        "to identify the defect. Give its exact unit, item, operation or view "
++        "from the inventory. Name the source authority, the smallest change, the observable verification to run, "
++        "and the neighboring approved evidence that must remain fixed. Select a listed action and its exact listed target."
++        + (" For an omitted requirement select ADD_USPEC." if "ADD_USPEC" in options else "")
++        + (" For an existing obligation select USPEC." if "USPEC" in options else "")
++        + (" When documenting a vendor coding-rule deviation or tool limitation, select DECISION and cite the observed evidence."
++           if "DECISION" in options else "")
++        + (" Use CODE only for a proven hardware disagreement at a permitted target." if "CODE" in options else "")
++        + (f" To split the assigned compound item into {split_count if split_count > 2 else 'two'} atomic obligations, "
++           "select SPLIT_USPEC and its exact ID."
++           if split else "")
++        + (" Use ADD_USPEC for all listed omissions of the named operation. Use DECISION if the supplied sources "
++           "justify leaving one or more cases outside the operation's requirements."
++           if grouped_addition else "")
++        + (" Select the supplied view for the two linked findings. The factory can replay the previous isolated "
++           "corrections jointly. Verify the review evidence for both changes against the same parent baseline."
++           if joined_scope else "")
++        + (" The listed view is the first of several views assigned to this finding. The candidate must correct "
++           "every assigned view in one attempt. Plan a change and a verification for each named view."
++           if view_targets else "")
++        + (" Use the previous comparisons to retain proven parts of the correction and account for specific "
++           "regressions. Keep unrelated work fixed and report any issue outside the assigned scope."
++           if comparisons else ""),
++        [
++            tasks.source("assigned-repair-brief", repair_brief) if repair_brief else tasks.source("finding", finding),
++            tasks.source("valid-repair-targets", options),
++            tasks.source("previous-comparisons", comparisons),
++            *([tasks.source("assigned-views", view_targets)] if view_targets else []),
++            *joined_material,
++        ],
++        plan_schema,
++        verify_plan,
++    )
++    stamp = {
++        "finding": finding,
++        "plan": plan["answer"],
++        "checklist_receipt": plan["receipt_sha256"],
++        "baseline": state["baseline"],
++        "attempt": number,
++    }
++    if comparisons:
++        stamp["previous_comparisons"] = comparisons
++    if repair_brief:
++        stamp["repair_brief"] = repair_brief
++    if joined_scope:
++        stamp["joined_rework"] = joined_scope
++    return interfaces, plan, stamp, view_targets
++
++
++def record_comparison(detail, state, decision, ledger_path):
++    """Record one complete native comparison, only once after an interrupted ledger update."""
++    path = detail / "finding-closure.json"
++    if path.exists():
++        if path.is_symlink() or read(path) != decision:
++            raise ValueError("SWE3_REWORK_CLOSURE_CHANGED")
++    else:
++        tasks.save(path, decision)
++    state["history"].append(decision)
++    if decision["accepted"]:
++        state.update(root=str(detail.relative_to(ledger_path.parent)), baseline=decision["trial"], unproductive=0)
++    else:
++        state["unproductive"] += 1
++    next_target = decision.get("next_existing_blocker", {}).get("finding", decision["finding"])
++    state["target"] = None if decision["target_closed"] else next_target
++    state.pop("seal", None)
++    state["seal"] = identity(state)
++    tasks.save(ledger_path, state)
++
++
+ def native_item_draft_recovery(root, order, finding, current_ws):
+     """Use the existing same-order draft dispatcher on an exact rework item and operation."""
+     if (order.get("rework_draft_recovery_version") != 1 or not tasks.NATIVE_BATCH.get()
+@@ -1089,6 +1208,13 @@ def run(ws, root, order, bundle, criteria, runner):
+     from ..common import REPO_ROOT
+     from .swe3_phase import publish
+ 
++    def plan_validator(permitted, effort, bundle):
++        # The ordinary path and batch share the same contract-scope validator.
++        def verify_plan(answer, permitted=permitted):
++            return verify_repair_plan(answer, permitted, effort, bundle)
++
++        return verify_plan
++
+     phase = load_yaml(SCOPES)
+     parent = load_yaml(REPO_ROOT / phase["base_checklist"])
+     limit = load_yaml(REPO_ROOT / parent["extends"]["path"])["policy"]["maximum_rework_cycles"]
+@@ -1171,85 +1297,29 @@ def run(ws, root, order, bundle, criteria, runner):
+             attempt=number,
+             baseline=state["baseline"],
+         )
++        if (order.get("batch_rework_version") == 1 and not joined_scope and not state["unproductive"]
++                and state.get("target") is None):
++            from . import swe3_batch_rework as batch
++
++            def batch_progress(activity, done, total, **metadata):
++                publish(root, "rework", "RUNNING", len(initial["findings"]) - len(gaps), len(initial["findings"]),
++                        attempt=number, baseline=state["baseline"], activity=activity,
++                        batch_completed=done, batch_total=total, **metadata)
++
++            decision = batch.attempt(root, base, order, bundle, criteria, runner, state, number, target,
++                                     current, inspected, batch_progress)
++            if decision is not None:
++                record_comparison(resumable_detail, state, decision, ledger_path)
++                continue
+         recovery = native_item_draft_recovery(root, order, finding, current_ws)
+         effort, detail = copy_candidate(current_ws, root, state, number)
+         local = tasks.TaskRunner(effort, root, order["profile"], criteria["sha256"], runner.previous)
+         if recovery is not None:
+             local.draft_recovery = recovery
+-        interfaces, permitted = inputs_for(current_ws, order, finding, bundle)
+-        view_targets = assigned_view_targets(finding, interfaces["views"])
+-        repair_brief = item_repair_brief(finding, interfaces, criteria)
+-        joined_material = []
+-        if joined_scope:
+-            permitted = {"VIEW": {joined_scope["view"]}}
+-            joined_material = [tasks.source("verified-local-repairs", joined_scope)]
+-        options = {k: sorted(v) for k, v in permitted.items() if v}
+-        comparisons = previous_attempts(state["history"], target)
+-        split = "SPLIT_USPEC" in options
+-        split_count = assigned_split_count(finding, version=order.get("split_cardinality_version", 1)) if split else 2
+-        grouped_addition = any(set_addition_cases(finding, op) for op in permitted.get("ADD_USPEC", ()))
+-        plan_schema = scoped_checklist_schema(options)
+-
+-        def verify_plan(answer, permitted=permitted):
+-            if answer["target"] not in permitted.get(answer["action"], set()):
+-                return ["SWE3_CHECKLIST_TARGET:select one supplied exact target for the chosen action"]
+-            if answer["action"] == "CONTRACT":
+-                source = bundle["catalog"][answer["target"]]
+-                current = effort / source["path"]
+-                if current.is_file() and sha256_file(current) == source["sha256"]:
+-                    return design.contract_return_claim_issues(source["text"], answer["correction"], answer["expected_check"])
+-            return []
+-
+-        plan = local.perform(
+-            "author",
+-            "finding-checklist-" + identity(target)[:16],
+-            "Plan one localized correction for the inspector's finding. Use the supplied quote and source locator "
+-            "to identify the defect. Give its exact unit, item, operation or view "
+-            "from the inventory. Name the source authority, the smallest change, the observable verification to run, "
+-            "and the neighboring approved evidence that must remain fixed. Select a listed action and its exact listed target."
+-            + (" For an omitted requirement select ADD_USPEC." if "ADD_USPEC" in options else "")
+-            + (" For an existing obligation select USPEC." if "USPEC" in options else "")
+-            + (" When documenting a vendor coding-rule deviation or tool limitation, select DECISION and cite the observed evidence."
+-               if "DECISION" in options else "")
+-            + (" Use CODE only for a proven hardware disagreement at a permitted target." if "CODE" in options else "")
+-            + (f" To split the assigned compound item into {split_count if split_count > 2 else 'two'} atomic obligations, "
+-               "select SPLIT_USPEC and its exact ID."
+-               if split else "")
+-            + (" Use ADD_USPEC for all listed omissions of the named operation. Use DECISION if the supplied sources "
+-               "justify leaving one or more cases outside the operation's requirements."
+-               if grouped_addition else "")
+-            + (" Select the supplied view for the two linked findings. The factory can replay the previous isolated "
+-               "corrections jointly. Verify the review evidence for both changes against the same parent baseline."
+-               if joined_scope else "")
+-            + (" The listed view is the first of several views assigned to this finding. The candidate must correct "
+-               "every assigned view in one attempt. Plan a change and a verification for each named view."
+-               if view_targets else "")
+-            + (" Use the previous comparisons to retain proven parts of the correction and account for specific "
+-               "regressions. Keep unrelated work fixed and report any issue outside the assigned scope."
+-               if comparisons else ""),
+-            [
+-                tasks.source("assigned-repair-brief", repair_brief) if repair_brief else tasks.source("finding", finding),
+-                tasks.source("valid-repair-targets", options),
+-                tasks.source("previous-comparisons", comparisons),
+-                *([tasks.source("assigned-views", view_targets)] if view_targets else []),
+-                *joined_material,
+-            ],
+-            plan_schema,
+-            verify_plan,
++        interfaces, plan, stamp, view_targets = plan_repair(
++            current_ws, effort, order, bundle, criteria, local, finding, state, number, joined_scope=joined_scope,
++            validator=plan_validator,
+         )
+-        stamp = {
+-            "finding": finding,
+-            "plan": plan["answer"],
+-            "checklist_receipt": plan["receipt_sha256"],
+-            "baseline": state["baseline"],
+-            "attempt": number,
+-        }
+-        if comparisons:
+-            stamp["previous_comparisons"] = comparisons
+-        if repair_brief:
+-            stamp["repair_brief"] = repair_brief
+-        if joined_scope:
+-            stamp["joined_rework"] = joined_scope
+         completed = detail / "validated-candidate.json"
+         if not completed.exists():
+             authored = detail / "authored-candidate.json"
+@@ -1378,14 +1448,4 @@ def run(ws, root, order, bundle, criteria, runner):
+         if view_targets:
+             decision["assigned_views"] = list(view_targets)
+         decision["decision_sha256"] = identity(decision)
+-        tasks.save(detail / "finding-closure.json", decision)
+-        state["history"].append(decision)
+-        if accepted:
+-            state.update(root=str(detail.relative_to(root)), baseline=evidence["baseline"], unproductive=0)
+-        else:
+-            state["unproductive"] += 1
+-        next_target = decision.get("next_existing_blocker", {}).get("finding", target)
+-        state["target"] = None if decision["target_closed"] else next_target
+-        state.pop("seal", None)
+-        state["seal"] = identity(state)
+-        tasks.save(ledger_path, state)
++        record_comparison(detail, state, decision, ledger_path)
+diff --git a/factory/python/forge_factory/lrtx/swe3_tasks.py b/factory/python/forge_factory/lrtx/swe3_tasks.py
+index 01352cfd1ed0ba9a7df43442d41bff0cc1c4b542..103ec50c3fa71908bee24b455909d48759d0b1f3 100644
+--- a/factory/python/forge_factory/lrtx/swe3_tasks.py
++++ b/factory/python/forge_factory/lrtx/swe3_tasks.py
+@@ -11,7 +11,7 @@ from dataclasses import dataclass
+ from pathlib import Path
+ from urllib.parse import urlparse
+ 
+-from ..common import canonical_json, sha256_bytes, utc_now
++from ..common import canonical_json, sha256_bytes, sha256_file, utc_now
+ from . import profile, structured
+ from .swe2_acceptance import identity, read, write
+ 
+@@ -36,6 +36,10 @@ class CheckpointImportMiss(Exception):
+     """The current rule and evidence bindings require fresh work."""
+ 
+ 
++class BatchAuthorContextChanged(ValueError):
++    """The optional batch cannot continue with a different applicable lesson packet."""
++
++
+ @contextmanager
+ def importing_checkpoints():
+     token = CHECKPOINT_IMPORT.set(True)
+@@ -196,12 +200,30 @@ def previous_orders(current, previous):
+ 
+ class TaskRunner:
+     def __init__(self, ws: Path, run: Path, profile_id: str, criteria_sha: str, previous=None, *,
+-                 local_receipts_only=False):
++                 local_receipts_only=False, design_previous=None, local_review_proposals=False):
+         self.ws, self.run, self.previous = ws, run, previous
+         self.local_receipts_only = local_receipts_only
+         if local_receipts_only and previous is not None:
+             raise ValueError("SWE3_LOCAL_RECEIPT_REPLAY_REQUIRES_CURRENT_ORDER")
++        # Historical contract sources may reconstruct an equivalent design packet, but
++        # the receipt-only runner still searches only the current order task store.
++        self.design_previous = None
++        self.local_review_proposals = local_review_proposals
++        if local_review_proposals:
++            from .swe3_order import load_order
++
++            if not local_receipts_only or load_order(run).get("batch_rework_version") != 1:
++                raise ValueError("SWE3_LOCAL_REVIEW_PROPOSALS_REQUIRE_BATCH_ORDER")
++        if design_previous is not None:
++            from .swe3_order import load_order
++
++            current = load_order(run)
++            if (not local_receipts_only or previous is not None or not current.get("previous")
++                    or Path(current["previous"]).resolve() != Path(design_previous).resolve()):
++                raise ValueError("SWE3_LOCAL_DESIGN_LINEAGE_UNBOUND")
++            self.design_previous = Path(design_previous)
+         self.draft_recovery = None
++        self.author_packet_context = None
+         self.profile = profile.load(profile_id)
+         self.roles = profile.role_models(self.profile)
+         runtime = self.profile["runtime"]
+@@ -218,6 +240,62 @@ class TaskRunner:
+         if not local_receipts_only and (address.scheme != "http" or address.hostname not in {"localhost", "127.0.0.1", "::1"}):
+             raise ValueError("SWE3_LOCAL_GPU_GATEWAY_REQUIRED")
+ 
++    def _bind_author_packet_context(self, task, packet):
++        """Keep only sealed references needed to reproduce a batch Author semantic key."""
++        from .swe3_order import load_order
++        from ..knowledge import application
++
++        directory = Path(self.author_packet_context)
++        if (load_order(self.run).get("batch_rework_version") != 1 or directory.is_symlink()
++                or not directory.resolve().is_relative_to(self.run.resolve())):
++            raise ValueError("SWE3_BATCH_AUTHOR_CONTEXT_UNBOUND")
++        path = directory / (task + ".json")
++        if path.is_symlink():
++            raise ValueError("SWE3_BATCH_AUTHOR_CONTEXT_UNBOUND")
++        if not self.local_receipts_only:
++            lesson_sources = [row for row in packet["sources"] if row["path"].startswith(".forge-run/knowledge/")]
++            body = {"task": task, "semantic_input": structured.semantic_key(packet), "lessons": lesson_sources,
++                    "omitted": packet.get("lessons_omitted")}
++            record = {**body, "sha256": identity(body)}
++            if path.exists() and read(path) != record:
++                raise BatchAuthorContextChanged(task)
++            if not path.exists():
++                from ..afo.durable import immutable_bytes
++
++                for row in lesson_sources:
++                    lesson = self.ws / row["path"]
++                    if (not re.fullmatch(r"\.forge-run/knowledge/[a-f0-9]{64}\.json", row["path"])
++                            or lesson.is_symlink() or not lesson.resolve().is_relative_to(self.ws.resolve())
++                            or sha256_file(lesson) != row["sha256"]):
++                        raise ValueError("SWE3_BATCH_AUTHOR_LESSON_CHANGED")
++                    attachment = directory / "attachments" / lesson.name
++                    if attachment.parent.is_symlink() or not attachment.resolve().is_relative_to(directory.resolve()):
++                        raise ValueError("SWE3_BATCH_AUTHOR_CONTEXT_UNBOUND")
++                    immutable_bytes(attachment, lesson.read_bytes())
++                save(path, record)
++            return packet
++        record = read(path)
++        if record["task"] != task or identity({k: v for k, v in record.items() if k != "sha256"}) != record["sha256"]:
++            raise ValueError("SWE3_BATCH_AUTHOR_CONTEXT_CHANGED")
++        for row in record["lessons"]:
++            lesson = self.ws / row["path"]
++            if (not re.fullmatch(r"\.forge-run/knowledge/[a-f0-9]{64}\.json", row["path"])
++                    or lesson.is_symlink() or not lesson.resolve().is_relative_to(self.ws.resolve())
++                    or sha256_file(lesson) != row["sha256"]):
++                raise ValueError("SWE3_BATCH_AUTHOR_LESSON_CHANGED")
++            packet["sources"] = [*packet["sources"], row]
++            offered = [entry["lesson_id"] for entry in read(lesson)["lessons"]]
++            schema = application.augment(packet["output_schema"], offered)
++            if schema is not packet["output_schema"]:
++                packet["output_schema"] = schema
++                packet["instructions"] += (f"\nIf you followed one of the reference lessons, list its lesson_id in "
++                                           f"{application.FIELD}; otherwise leave it out.")
++        if record["omitted"] is not None:
++            packet["lessons_omitted"] = record["omitted"]
++        if structured.semantic_key(packet) != record["semantic_input"]:
++            raise ValueError("SWE3_BATCH_AUTHOR_CONTEXT_CHANGED")
++        return packet
++
+     def perform(
+         self,
+         role,
+@@ -342,6 +420,8 @@ class TaskRunner:
+             )
+ 
+         first = packet()
++        if role == "author" and getattr(self, "author_packet_context", None) is not None:
++            first = self._bind_author_packet_context(task, first)
+         key = identity({**self.intake, "semantic_input": structured.semantic_key(first), "repair": repair})
+         path = self.run / "tasks" / task / (key + ".json")
+         draft_path = self.run / "unverified-tasks" / task / (key + ".json")
+@@ -368,6 +448,16 @@ class TaskRunner:
+                     recovery.completed(key, record["receipt_sha256"])
+                 return record
+             if local_receipts_only:
++                # A batch receipt-only proof may reconstruct citation recovery using
++                # its exact local inspector proposal. No proposal is final evidence;
++                # review verifies each derived receipt already exists locally.
++                if getattr(self, "local_review_proposals", False) and return_review_proposal and role == "inspector":
++                    if draft_path.parent.is_symlink() or not draft_path.resolve().is_relative_to(self.run.resolve()):
++                        raise ValueError("SWE3_LOCAL_RECEIPT_PATH_INVALID")
++                    draft = checked_receipt(draft_path, key, seal="proposal_sha256")
++                    if (draft and all(draft.get(k) == v for k, v in expected.items())
++                            and not structured.validate(draft["answer"], schema) and verify(draft["answer"])):
++                        return draft
+                 break
+             if previous is not None and role != "author":
+                 continue
+diff --git a/factory/python/forge_factory/workorder.py b/factory/python/forge_factory/workorder.py
+index 46f127f63bb1539ec8743f0e144832e019f2d9b6..1e4d14ce67f92360ddab5216cdfa7db7e52d0820 100644
+--- a/factory/python/forge_factory/workorder.py
++++ b/factory/python/forge_factory/workorder.py
+@@ -1434,6 +1434,8 @@ def main(argv: list[str] | None = None) -> int:
+     ap.add_argument("--swe3-previous", type=Path, help="prior grouped SWE.3 detailed-design directory for verified reuse")
+     ap.add_argument("--swe3-pilot-operation", action="append", default=[], help="explicit qualification-only operation")
+     ap.add_argument("--swe3-through", default="handoff", help="last stage of a qualification-only order")
++    ap.add_argument("--swe3-batch-rework", action=argparse.BooleanOptionalAction, default=None,
++                    help="bounded SWE.3 item batch rework (default for full staged product orders)")
+     a = ap.parse_args(argv)
+     if a.swe3_from:
+         from .lrtx.swe3_order import launch
+@@ -1441,11 +1443,14 @@ def main(argv: list[str] | None = None) -> int:
+         if (a.purpose != "ASPICE_ONLY" or a.stop_after != "SWE.3" or not a.profile or a.resume_from or a.example
+                 or a.durable_launch or a.rework_from or a.intake_only):
+             ap.error("--swe3-from requires --purpose ASPICE_ONLY, --stop-after SWE.3 and --profile")
++        batch_rework = a.swe3_batch_rework
++        if batch_rework is None:
++            batch_rework = not a.swe3_pilot_operation and a.swe3_through == "handoff"
+         rid = launch(a.wo, a.swe3_from, a.profile, pilot=a.swe3_pilot_operation, through=a.swe3_through,
+-                     previous=a.swe3_previous)
++                     previous=a.swe3_previous, batch_rework=batch_rework)
+         print(json.dumps({"work_order": a.wo, "fabro_run_id": rid, "phase": "SWE.3", "status": "ADMITTED"}))
+         return 0
+-    if not a.example or a.swe3_pilot_operation or a.swe3_previous or a.swe3_through != "handoff":
++    if not a.example or a.swe3_pilot_operation or a.swe3_previous or a.swe3_through != "handoff" or a.swe3_batch_rework is not None:
+         ap.error("select an --example or supply an explicit --swe3-from order")
+     quality = json.loads(a.quality.read_text()) if a.quality else None
+     from .afo.durable import Refused
+diff --git a/factory/python/tests/test_swe3_batch_rework.py b/factory/python/tests/test_swe3_batch_rework.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..d5934b98f594afa9327cb0bfc9376a90db89451c
+--- /dev/null
++++ b/factory/python/tests/test_swe3_batch_rework.py
+@@ -0,0 +1,518 @@
++"""Bounded batch selection, scope, native ledger and replay safeguards."""
++from copy import deepcopy
++
++import pytest
++from forge_factory.lrtx import swe3_batch_rework as batch, swe3_order as order, swe3_rework as rework, swe3_tasks as tasks
++from forge_factory.lrtx.swe2_acceptance import identity, read
++
++
++def catalog():
++    return {
++        "items": {name: {"unit": unit, "operation": op, "statement": name}
++                  for name, unit, op in [("a", "U", "f"), ("b", "U", "g"), ("c", "U", "g"),
++                                         ("d", "U", "h"), ("e", "U", "i"), ("f", "U", "j"), ("z", "V", "k")]},
++        "operations": {"f": {"detailed_design": {"contract": "immutable"}}},
++        "views": {"v": {"sha256": "immutable", "rationale": "immutable"}},
++        "spec_sha256": "original", "delivery": "source",
++    }
++
++
++def findings(*items):
++    rows = [{"finding_id": f"items/{item}/IQ-01", "group": "items", "scope_id": item} for item in items]
++    return {"findings": rows, "holds": [row["finding_id"] for row in rows]}
++
++
++def test_selects_primary_and_distinct_mandatory_operations_within_one_unit():
++    current = findings("z", "f", "e", "d", "c", "b", "a")
++    assert batch.select_targets(current, catalog(), "items/a/IQ-01") == [f"items/{x}/IQ-01" for x in "abde"]
++    current["holds"].remove("items/a/IQ-01")
++    assert batch.select_targets(current, catalog(), "items/a/IQ-01") == []
++    assert batch.select_targets(findings("a", "z"), catalog(), "items/a/IQ-01") == []
++
++
++def test_scope_allows_disjoint_changes_and_new_split_children():
++    before = catalog()
++    after = deepcopy(before)
++    after["items"]["a"]["statement"] = "corrected a"
++    after["items"]["b"]["statement"] = "corrected b"
++    after["items"]["a2"] = {**after["items"]["a"], "statement": "second atomic obligation"}
++    after["spec_sha256"] = "corrected"
++    assert set(batch.catalog_delta(before, after, ["a", "b"])) == {"a", "a2", "b"}
++    after["items"]["c"]["statement"] = "unauthorized"
++    with pytest.raises(ValueError, match="PROTECTED_ITEM"):
++        batch.catalog_delta(before, after, ["a", "b"])
++
++
++@pytest.mark.parametrize("group,key", [("operations", "f"), ("views", "v")])
++def test_scope_rejects_protected_design_changes(group, key):
++    before, after = catalog(), catalog()
++    after[group][key] = {"changed": True}
++    with pytest.raises(ValueError, match="PROTECTED_DESIGN"):
++        batch.catalog_delta(before, after, ["a", "b"])
++
++
++def test_protected_files_and_derived_spec_are_bounded(tmp_path):
++    old = {"inputs/code.c": "original", batch.PRODUCT + "unit_specifications/U.reqif": "original"}
++    new = {**old, batch.PRODUCT + "unit_specifications/U.reqif": "revised"}
++    batch.protected_files(old, new, "U")
++    with pytest.raises(ValueError, match="PROTECTED_FILE"):
++        batch.protected_files(old, {**new, "inputs/code.c": "changed"}, "U")
++    with pytest.raises(ValueError, match="PROTECTED_FILE"):
++        batch.protected_files(old, {**new, batch.PRODUCT + "unit_specifications/V.reqif": "changed"}, "U")
++    p = tmp_path / batch.INTERFACE
++    p.parent.mkdir(parents=True)
++    tasks.save(p, catalog())
++    assert batch.verified_catalog(tmp_path, {"files": {batch.PRODUCT + "unit_specifications.md": "original"}}) == catalog()
++    with pytest.raises(ValueError, match="DOCUMENT_UNBOUND"):
++        batch.verified_catalog(tmp_path, {"files": {batch.PRODUCT + "unit_specifications.md": "changed"}})
++
++
++def test_local_review_requires_complete_inventory_and_no_regression():
++    before = {"a": {"IQ-01": {"status": "FINDING"}, "IQ-02": {"status": "PASS"}}}
++    after = deepcopy(before)
++    after["a"]["IQ-01"]["status"] = "PASS"
++    checks = {"IQ-01", "IQ-02"}
++    assert batch.item_review_passes(before, after, "items/a/IQ-01", checks)
++    after["a"]["IQ-02"]["status"] = "FINDING"
++    assert not batch.item_review_passes(before, after, "items/a/IQ-01", checks)
++    after["a"].pop("IQ-02")
++    with pytest.raises(ValueError, match="INCOMPLETE"):
++        batch.item_review_passes(before, after, "items/a/IQ-01", checks)
++
++
++def assessment(items, approved, revision):
++    data = findings(*items)
++    return {**data, "approved": approved, "passed_ids": approved, "mandatory_findings": data["holds"],
++            "baseline_hash": revision, "inspection_id": revision, "inventory": ["same criteria"]}
++
++
++def test_native_batch_comparison_requires_every_target_and_no_new_finding():
++    before = assessment("abc", ["existing"], "old")
++    rows = [{"finding": "items/a/IQ-01"}, {"finding": "items/b/IQ-01"}]
++    accepted = assessment("c", ["existing", "items/a/IQ-01", "items/b/IQ-01"], "new")
++    assert batch.outcome(before, accepted, rows)["accepted"]
++    assert not batch.outcome(before, assessment("bc", ["existing", "items/a/IQ-01"], "new"), rows)["accepted"]
++    assert not batch.outcome(before, assessment("cd", ["existing", "items/a/IQ-01", "items/b/IQ-01"], "new"), rows)["accepted"]
++    assert not batch.outcome(before, assessment("c", ["items/a/IQ-01", "items/b/IQ-01"], "new"), rows)["accepted"]
++
++
++def test_native_ledger_commits_only_independent_accepted_result(tmp_path):
++    detail = tmp_path / "revisions/00001/detailed-design"
++    detail.mkdir(parents=True)
++    ledger = tmp_path / "rework-progress.json"
++    state = {"history": [], "baseline": "parent", "root": "", "unproductive": 0, "target": None}
++    decision = {"accepted": True, "trial": "combined", "target_closed": True, "finding": "items/a/IQ-01"}
++    tasks.save(detail / "finding-closure.json", decision)  # interruption before ledger publication
++    rework.record_comparison(detail, state, decision, ledger)
++    assert read(ledger)["baseline"] == "combined"
++    assert read(ledger)["history"] == [decision]
++    assert read(ledger)["root"] == "revisions/00001/detailed-design"
++    with pytest.raises(ValueError, match="CLOSURE_CHANGED"):
++        rework.record_comparison(detail, state, {**decision, "accepted": False}, ledger)
++
++
++def test_batch_is_explicit_full_staged_order_only(tmp_path):
++    with pytest.raises(ValueError, match="BATCH_REWORK_REQUIRES_FULL_STAGED_ORDER"):
++        order.prepare("WO-TEST", tmp_path, "p", pilot=("op",), batch_rework=True)
++    root = tmp_path / "WO-TEST/detailed-design"
++    root.mkdir(parents=True)
++    data = {"work_order": "WO-TEST", "batch_rework_version": 1, "staged_review_version": 1,
++            "pilot_operations": [], "through": "handoff"}
++    tasks.save(root / "order.json", {**data, "order_sha256": identity(data)})
++    assert order.load_order(root)["batch_rework_version"] == 1
++    data["pilot_operations"] = ["op"]
++    tasks.save(root / "order.json", {**data, "order_sha256": identity(data)})
++    with pytest.raises(ValueError, match="ADMISSION_CHANGED"):
++        order.load_order(root)
++
++
++@pytest.mark.parametrize(('options','expected'), [
++    ([], True),
++    (['--no-swe3-batch-rework'], False),
++    (['--swe3-batch-rework'], True),
++    (['--swe3-pilot-operation', 'Peripheral_Inspect'], False),
++    (['--swe3-pilot-operation', 'Peripheral_Inspect', '--swe3-through', 'specification'], False),
++])
++def test_native_cli_selects_batch_for_full_staged_product_orders(monkeypatch,tmp_path,options,expected):
++    from forge_factory import workorder
++
++    calls=[]
++    def launch(*args,**kwargs):
++        calls.append(kwargs)
++        return 'fixture-run'
++    monkeypatch.setattr(order,'launch',launch)
++    assert workorder.main(['--wo','WO-TEST','--purpose','ASPICE_ONLY','--stop-after','SWE.3',
++                           '--profile','fixture','--swe3-from',str(tmp_path),*options])==0
++    assert calls[0]['batch_rework'] is expected
++
++
++def test_combined_interruption_keeps_component_receipts_and_archives_scratch(tmp_path):
++    revision = tmp_path / "revisions/00001"
++    detail = revision / "detailed-design"
++    component = revision / "batch-components/1/detailed-design"
++    component.mkdir(parents=True)
++    detail.mkdir()
++    (detail / "partial").write_text("incomplete")
++    (component / "batch-component.json").write_text("preserved")
++    selection = batch.sealed({"targets": ["a", "b"]})
++    batch.save_once(revision / "batch-combined-start.json", batch.sealed({"selection": selection["sha256"]}))
++    batch.restore_combined_copy(revision, tmp_path, selection)
++    assert not detail.exists()
++    assert (component / "batch-component.json").read_text() == "preserved"
++    assert len(list(revision.glob("combined-interrupted-*/detailed-design/partial"))) == 1
++
++
++def test_proof_cannot_be_altered_or_replaced_with_symlink(tmp_path):
++    path = tmp_path / "proof.json"
++    record = batch.sealed({"components": ["a", "b"]})
++    batch.save_once(path, record)
++    assert batch.checked(path, tmp_path) == record
++    tasks.save(path, {**record, "components": ["a"]})
++    with pytest.raises(ValueError, match="UNSEALED"):
++        batch.checked(path, tmp_path)
++    path.unlink()
++    other = tmp_path / "other.json"
++    tasks.save(other, record)
++    path.symlink_to(other)
++    with pytest.raises(ValueError, match="PATH_INVALID"):
++        batch.checked(path, tmp_path)
++
++
++def test_ordinary_fallback_interruption_preserves_batch_selection(tmp_path):
++    root = tmp_path / "detailed-design"
++    workspace = tmp_path / "workspace"
++    workspace.mkdir()
++    (workspace / "source.c").write_text("source")
++    for stage in ("decomposition", "detailed_design", "specification"):
++        tasks.save(root / "stages" / (stage + ".json"), {"stage": stage})
++    revision = root / "revisions/00001"
++    selection = batch.sealed({"targets": ["a", "b"]})
++    batch.save_once(revision / "batch-selection.json", selection)
++    batch.save_once(revision / "batch-fallback.json", batch.sealed({"selection": selection["sha256"], "reason": "REJECTED"}))
++    component = revision / "batch-components/1/detailed-design/batch-component.json"
++    tasks.save(component, {"preserved": True})
++    state = {"root": "", "baseline": "parent"}
++    _, detail = rework.copy_candidate(workspace, root, state, 1)
++    tasks.save(detail / "editing.json", {"checklist": "pending"})
++    rework.copy_candidate(workspace, root, state, 1)
++    assert batch.checked(revision / "batch-selection.json", root) == selection
++    assert read(component) == {"preserved": True}
++    assert len(list(revision.glob("single-interrupted-*/detailed-design/editing.json"))) == 1
++    assert not (detail / "editing.json").exists()
++
++
++def test_versioned_inspector_proposal_replay_is_read_only(tmp_path, monkeypatch):
++    root = tmp_path / "WO-TEST/detailed-design"
++    root.mkdir(parents=True)
++    data = {"work_order": "WO-TEST", "batch_rework_version": 1, "staged_review_version": 1,
++            "pilot_operations": [], "through": "handoff"}
++    tasks.save(root / "order.json", {**data, "order_sha256": identity(data)})
++    monkeypatch.setattr(tasks.profile, "load", lambda _: {"runtime": {"context_limit_tokens": 1000},
++                        "local_only": True, "_sha256": "profile"})
++    monkeypatch.setattr(tasks.profile, "role_models", lambda _: {"author": "a", "inspector": "i"})
++    monkeypatch.setattr(tasks.structured, "skill", lambda _: {"sha256": "skill"})
++    monkeypatch.setattr(tasks.structured, "packet", lambda **kw: kw)
++    monkeypatch.setattr(tasks.structured, "semantic_key", lambda _: "semantic")
++    monkeypatch.setattr(tasks.structured, "validate", lambda *_: [])
++    runner = tasks.TaskRunner(tmp_path, root, "p", "criteria", local_receipts_only=True, local_review_proposals=True)
++    key = identity({**runner.intake, "semantic_input": "semantic", "repair": None})
++    body = {"key": key, "task": "inspect-item-1", "role": "swe3-inspector", "model": "i", "skill": "skill",
++            "answer": {"citation": "invalid"}}
++    proposal = {**body, "proposal_sha256": identity(body)}
++    path = root / "unverified-tasks/inspect-item-1" / (key + ".json")
++    tasks.save(path, proposal)
++    def forbidden(*args, **kwargs):
++        pytest.fail("receipt-only replay tried to write or send")
++    monkeypatch.setattr(tasks, "save", forbidden)
++    monkeypatch.setattr(tasks.structured, "call", forbidden)
++    assert runner.perform("inspector", "inspect-item-1", "Inspect.", [], {}, lambda _: ["bad citation"],
++                          return_review_proposal=True) == proposal
++    with pytest.raises(tasks.CheckpointImportMiss):
++        runner.perform("inspector", "inspect-item-1", "Inspect.", [], {}, lambda _: [])
++    with pytest.raises(tasks.CheckpointImportMiss):
++        runner.perform("inspector", "inspect-item-1", "Inspect.", [], {}, lambda _: [], return_review_proposal=True)
++    legacy = tasks.TaskRunner(tmp_path, root, "p", "criteria", local_receipts_only=True)
++    with pytest.raises(tasks.CheckpointImportMiss):
++        legacy.perform("inspector", "inspect-item-1", "Inspect.", [], {}, lambda _: ["bad citation"], return_review_proposal=True)
++
++
++def test_exact_author_context_replays_offered_lesson_without_knowledge_lookup(tmp_path):
++    from forge_factory.afo.durable import immutable_json
++    from forge_factory.common import sha256_file
++    from forge_factory.knowledge import application
++    root = tmp_path / "WO-TEST/detailed-design"
++    workspace = root.parent / "workspace"
++    root.mkdir(parents=True)
++    order_data = {"work_order": "WO-TEST", "batch_rework_version": 1, "staged_review_version": 1,
++                  "pilot_operations": [], "through": "handoff"}
++    tasks.save(root / "order.json", {**order_data, "order_sha256": identity(order_data)})
++    value = {"note": "verified reference", "lessons": [{"lesson_id": "LESSON-001"}]}
++    relative = ".forge-run/knowledge/" + identity(value) + ".json"
++    lesson = workspace / relative
++    immutable_json(lesson, value)
++    ref = {"path": relative, "sha256": sha256_file(lesson)}
++    plain = {"task": "author-test", "instructions": "Correct the target.", "sources": [],
++             "output_schema": tasks.obj(answer={"type": "string"})}
++    offered = deepcopy(plain)
++    offered["sources"].append(ref)
++    offered["output_schema"] = application.augment(offered["output_schema"], ["LESSON-001"])
++    offered["instructions"] += (f"\nIf you followed one of the reference lessons, list its lesson_id in "
++                                 f"{application.FIELD}; otherwise leave it out.")
++    offered["lessons_offered"] = ["LESSON-001"]
++    runner = object.__new__(tasks.TaskRunner)
++    runner.run, runner.ws = root, workspace
++    runner.author_packet_context = root / "context"
++    runner.local_receipts_only = False
++    runner._bind_author_packet_context("author-test", offered)
++    assert (runner.author_packet_context / 'attachments' / lesson.name).read_bytes() == lesson.read_bytes()
++    with pytest.raises(tasks.BatchAuthorContextChanged):
++        runner._bind_author_packet_context("author-test", deepcopy(plain))
++    runner.local_receipts_only = True
++    restored = runner._bind_author_packet_context("author-test", deepcopy(plain))
++    assert tasks.structured.semantic_key(restored) == tasks.structured.semantic_key(offered)
++    # The exact context record is immutable, even when a newer lesson would differ.
++    lesson.chmod(0o600)
++    lesson.write_text('{}')
++    with pytest.raises(ValueError, match="LESSON_CHANGED"):
++        runner._bind_author_packet_context("author-test", deepcopy(plain))
++
++
++@pytest.mark.parametrize("moved", [0, 1, 2, 3])
++def test_archive_transaction_resumes_after_each_rename(tmp_path, moved):
++    revision = tmp_path / "revisions/00001"
++    revision.mkdir(parents=True)
++    names = ["workspace", "detailed-design", "copy-complete.json"]
++    for name in names:
++        (revision / name).write_text(name)
++    selection = batch.sealed({"targets": ["a", "b"]})
++    record = batch.sealed({"selection": selection["sha256"], "kind": "single", "archive": "single-interrupted-fixture", "members": names})
++    batch.save_once(revision / "single-archive-intent.json", record)
++    archive = revision / record["archive"]
++    archive.mkdir()
++    for name in names[:moved]:
++        (revision / name).rename(archive / name)
++    batch.archive_candidate(revision, tmp_path, selection, "single", start=False)
++    assert all((archive / name).read_text() == name for name in names)
++    assert not (revision / "single-archive-intent.json").exists()
++
++
++def test_fallback_is_bound_to_exact_component_results(tmp_path):
++    revision = tmp_path / 'revisions/00001'
++    selection = batch.sealed({'parent': 'parent', 'targets': ['items/a/IQ-01', 'items/b/IQ-01']})
++    path = revision/'batch-components/1/detailed-design/batch-component.json'
++    record = batch.sealed({'finding': 'items/a/IQ-01', 'parent': 'parent', 'status': 'REJECTED'})
++    batch.save_once(path, record)
++    fallback = batch.sealed({'selection': selection['sha256'], 'reason': 'REJECTED', 'component_counts': {'REJECTED': 1}})
++    batch.verify_fallback(tmp_path, revision, selection, fallback)
++    with pytest.raises(ValueError, match='FALLBACK_UNBOUND'):
++        batch.verify_fallback(tmp_path, revision, selection, {**fallback, 'component_counts': {'ACCEPTED': 1}})
++    with pytest.raises(ValueError, match='FALLBACK_UNBOUND'):
++        batch.verify_fallback(tmp_path, revision, selection, {**fallback, 'reason': 'LESS_THAN_TWO_LOCAL_APPROVALS'})
++
++
++@pytest.mark.parametrize('regression', [False, True])
++def test_two_component_batch_composition_and_terminal_proof(tmp_path, monkeypatch, regression):
++    """Exercise the whole native batch transaction with deterministic test verdicts.
++
++    This is an orchestration fixture, not a model-quality or speed experiment.
++    """
++    from forge_factory.common import sha256_file
++    from forge_factory.lrtx import swe3_disposition as gate, swe3_early_rejection as early, swe3_workproducts as products
++    from forge_factory.lrtx import swe3_handoff
++    root = tmp_path / 'WO-BATCH/detailed-design'
++    ws = root.parent / 'workspace'
++    ws.mkdir(parents=True)
++    source = ws / 'driver.c'
++    source.write_text('void Start(void) {}\nvoid Stop(void) {}\n')
++    unit = {'id': 'SWU-HAL-01', 'operations': [{'operation': op, 'scenario': 'SC'} for op in ('Start', 'Stop')]}
++    common = {'work_order': 'WO-BATCH', 'batch_rework_version': 1, 'staged_review_version': 1,
++              'pilot_operations': [], 'through': 'handoff', 'input_receipt': 'source', 'criteria_sha256': 'criteria',
++              'profile': 'fixture', 'profile_sha256': 'profile', 'roles': {'author': 'a', 'inspector': 'i'},
++              'units': [unit], 'previous': None, 'architecture': str(tmp_path), 'source': str(tmp_path)}
++    bound = {**common, 'order_sha256': identity(common)}
++    tasks.save(root/'order.json', bound)
++    tasks.save(ws/'.forge-run/manifest.json', {'work_order': 'WO-BATCH', 'local_profile': {'id': 'fixture', 'config_sha256': 'profile'}})
++    bundle = {'units': [unit]}
++    criteria = {'sha256': 'criteria', 'uspec_quality': {'individual': [{'id': 'IQ-08'}, {'id': 'IQ-11'}]}}
++    ops = {op: {'id': unit['id'], 'path': 'driver.c', 'source_sha256': sha256_file(source), 'detailed_design': {'operation': op}}
++           for op in ('Start', 'Stop')}
++    specs = {op: {'answer': {'items': [{'requirements': ['SWR-001'], 'statement': f'{op} shall act.', 'oracle': 'old', 'authority': op},
++                                                   {'requirements': ['SWR-002'], 'statement': f'{op} shall report.', 'oracle': 'sibling', 'authority': op}]}}
++             for op in ops}
++    specs = {op: {**value, 'receipt_sha256': identity(value)} for op, value in specs.items()}
++    for name, value in [('decomposition', {}), ('detailed_design', {'operations': ops}), ('specification', specs)]:
++        rework.write_stage(root, bound, name, value)
++    def build(work, detail, order, bundle):
++        authored = early.stage_evidence(detail, order, 'specification')
++        items = {}
++        for row in unit['operations']:
++            items.update(products.operation_items(unit, row, authored[row['operation']], unit))
++        doc = work / batch.PRODUCT / 'unit_specifications.md'
++        doc.parent.mkdir(parents=True, exist_ok=True)
++        doc.write_text(str(items))
++        catalog = {'items': items, 'operations': ops, 'views': {}, 'spec_sha256': sha256_file(doc)}
++        tasks.save(work / batch.INTERFACE, catalog)
++        return {'interface_sha256': identity(catalog), 'original_delivery_hashes': {'driver.c': sha256_file(work/'driver.c')}}
++    def tools(work, detail, order, bundle):
++        return {'summary': {'compile': {'status': 'PASS'}, 'delivered_checks': []}}
++    monkeypatch.setattr(batch.verification, 'construction', build)
++    monkeypatch.setattr(batch.verification, 'verification', tools)
++    rework.write_stage(root, bound, 'construction', build(ws, root, bound, bundle))
++    initial = batch.verification.freeze(ws, root, bound)
++    rework.write_stage(root, bound, 'verification', {**tools(ws, root, bound, bundle), 'baseline': initial})
++    source_catalog = read(ws/batch.INTERFACE)
++    all_targets = [name for name, item in source_catalog['items'].items() if item['oracle'] == 'old']
++    def local_rows(work, operation):
++        return {name: {'IQ-08': {'status': 'FINDING' if item['oracle'] == 'old' else 'PASS'},
++                       'IQ-11': {'status': 'FINDING' if item['oracle'] == 'sibling' else 'PASS'}}
++                for name, item in read(work/batch.INTERFACE)['items'].items() if item['operation'] == operation}
++    def review_all(work, detail, order, bundle, criteria, runner, tools, progress, **kwargs):
++        result = {'items': {**local_rows(work,'Start'), **local_rows(work,'Stop')},
++                  'units': {unit['id']: {}}, 'methods': {unit['id']: {}}}
++        if regression and kwargs.get('rework'):
++            result['items'][all_targets[1]]['IQ-08']['status'] = 'FINDING'
++        return result
++    def assess(work, root, order, criteria, inspection):
++        passed, gaps = [], []
++        for name, checks in inspection['verdicts']['items'].items():
++            for check, row in checks.items():
++                key = f'items/{name}/{check}'
++                if row['status'] == 'FINDING':
++                    gaps.append({'finding_id': key, 'scope_id': name, 'check': check, 'group': 'items'})
++                else:
++                    passed.append(key)
++        return {'findings': gaps, 'approved': passed, 'passed_ids': passed, 'holds': [r['finding_id'] for r in gaps],
++                'mandatory_findings': [r['finding_id'] for r in gaps], 'inventory': sorted(source_catalog['items']),
++                'baseline_hash': inspection['baseline'], 'inspection_id': identity(inspection), 'inspection_sha256': identity(inspection)}
++    class FixtureRunner:
++        def __init__(self, work, root, profile_id, criteria_sha, previous=None, **kwargs):
++            self.previous = previous
++            self.profile = {'_sha256': 'profile'}
++            self.roles = bound['roles']
++    monkeypatch.setattr(tasks, 'TaskRunner', FixtureRunner)
++    monkeypatch.setattr(batch.review, 'review_all', review_all)
++    monkeypatch.setattr(batch, 'local_verdicts', lambda runner, work, order, bundle, criteria, item, operation: local_rows(work, operation))
++    monkeypatch.setattr(gate, 'assessment', assess)
++    monkeypatch.setattr(batch, 'open_sources', lambda *_: bundle)
++    monkeypatch.setattr(swe3_handoff, 'review_profile', lambda: criteria)
++    def plan(parent, effort, order, bundle, criteria, runner, finding, state, number, **kwargs):
++        answer = {'action': 'USPEC', 'target': finding['scope_id']}
++        receipt = {'answer': answer, 'receipt_sha256': identity(answer)}
++        stamp = {'finding': finding, 'plan': answer, 'checklist_receipt': receipt['receipt_sha256'], 'baseline': state['baseline'], 'attempt': number}
++        return read(parent/batch.INTERFACE), receipt, stamp, ()
++    def repair(work, detail, order, bundle, runner, finding, plan, stamp):
++        rows = early.stage_evidence(detail, order, 'specification')
++        item = read(work/batch.INTERFACE)['items'][finding['scope_id']]
++        rows[item['operation']]['answer']['items'][0]['oracle'] = 'corrected'
++        rows[item['operation']]['revision_receipt'] = identity(stamp)
++        amended = rows[item['operation']]
++        amended['receipt_sha256'] = identity({k: v for k, v in amended.items() if k != 'receipt_sha256'})
++        rework.write_stage(detail, order, 'specification', rows)
++    monkeypatch.setattr(rework, 'plan_repair', plan)
++    monkeypatch.setattr(rework, 'repair_one', repair)
++    monkeypatch.setattr(rework, 'self_check', lambda runner, plan, finding, before, work, detail, tools, stamp, **kwargs: identity([stamp, tools['baseline']]))
++    inspected = {'baseline': initial, 'verdicts': review_all(ws, root, bound, bundle, criteria, None, None, None)}
++    rework.write_stage(root, bound, 'independent_review', inspected)
++    current = assess(ws, root, bound, criteria, inspected)
++    primary = sorted(current['holds'])[0]
++    assert primary.endswith('IQ-08')
++    state = {'root': '', 'baseline': initial, 'history': [], 'unproductive': 0, 'target': None,
++             'order': bound['order_sha256'], 'initial': identity(inspected)}
++    progress = []
++    decision = batch.attempt(root, root, bound, bundle, criteria, FixtureRunner(ws, root, '', ''), state, 1, primary,
++                             current, inspected, lambda *args, **kw: progress.append((args, kw)))
++    assert decision['accepted'] is (not regression)
++    assert len(decision['batch_targets']) == 2
++    trial = root/'revisions/00001/detailed-design'
++    inspection = early.stage_evidence(trial, bound, 'independent_review')
++    revised = assess(trial.parent/'workspace', root, bound, criteria, inspection)
++    rework.record_comparison(trial, state, decision, root/'rework-progress.json')
++    assert state['baseline'] == (initial if regression else decision['trial'])
++    assert gate.rework_history(root, bound) == [decision]
++    components = batch.verify_comparison(root,bound,criteria,root,trial,current,revised,inspected,inspection,decision,1)
++    assert len(components) == 2
++    assert {row['operation'] for row in components} == {'Start', 'Stop'}
++    assert progress[-1][1]['batch_outcome'] == ('REJECTED' if regression else 'ACCEPTED')
++    if not regression:
++        checkpoint = {'baseline': decision['trial'], 'baseline_path': str((trial/'baselines'/decision['trial']).relative_to(root))}
++        amended = early.stage_evidence(trial, bound, 'specification')
++        cache = {}
++        for component in components:
++            op = component['operation']
++            origin = gate.verified_partial_spec_origin(root, bound, op, amended[op], checkpoint, bundle, cache)
++            assert origin['batch_component'] == component['sha256']
++            assert origin['finding'] == component['finding']
++            sibling = next(name for name, item in source_catalog['items'].items() if item['operation'] == op and item['oracle'] == 'sibling')
++            assert f'items/{sibling}/IQ-11' in revised['holds']
++    proof = trial/'batch-proof.json'
++    saved = read(proof)
++    tasks.save(proof, {**saved, 'included': saved['included'][:1]})
++    with pytest.raises(ValueError, match='UNSEALED|PROOF_CHANGED'):
++        batch.verify_comparison(root,bound,criteria,root,trial,current,revised,inspected,inspection,decision,1)
++
++
++def test_frozen_parent_replay_preserves_bound_recovery_context_after_publication(tmp_path):
++    from forge_factory.afo import recovery_context
++    from forge_factory.common import sha256_file
++    root = tmp_path / 'WO-RECOVERY/detailed-design'
++    workspace = root.parent/'workspace'
++    report = workspace/batch.PRODUCT/'unit_specifications.md'
++    report.parent.mkdir(parents=True)
++    report.write_text('old frozen specification')
++    recovery = workspace/recovery_context.PATH
++    tasks.save(recovery, {'owner_phase': 'SWE.3', 'plan': {'strategy': 'localized repair'}})
++    tasks.save(workspace/'.forge-run/manifest.json', {'work_order': 'WO-RECOVERY',
++               'local_profile': {'id': 'fixture', 'config_sha256': 'profile'},
++               'recovery_plan': {'path': recovery_context.PATH, 'sha256': sha256_file(recovery)}})
++    bound = {'work_order': 'WO-RECOVERY', 'profile': 'fixture', 'profile_sha256': 'profile',
++             'input_receipt': 'source', 'criteria_sha256': 'criteria'}
++    construction = {'original_delivery_hashes': {}}
++    files = {str(report.relative_to(workspace)): sha256_file(report)}
++    digest = identity({'files': files, 'source': 'source', 'criteria': 'criteria'})
++    frozen = root/'baselines'/digest/report.relative_to(workspace)
++    frozen.parent.mkdir(parents=True)
++    frozen.write_bytes(report.read_bytes())
++    manifest = {'baseline': digest, 'files': files, 'source': 'source', 'criteria': 'criteria'}
++    # Native final publication may overwrite the conventional workspace.
++    report.write_text('new accepted specification')
++    replay = batch.replay_workspace(root, root, manifest, construction, bound, tmp_path/'replayed')
++    assert (replay/report.relative_to(workspace)).read_text() == 'old frozen specification'
++    assert recovery_context.source(replay, 'SWE.3', 'swe3-author') == recovery_context.source(workspace, 'SWE.3', 'swe3-author')
++    recovery.write_text('{}')
++    with pytest.raises(ValueError, match='RECOVERY_CONTEXT_CHANGED'):
++        batch.replay_workspace(root, root, manifest, construction, bound, tmp_path/'bad-replay')
++
++
++def test_integrated_unit_evidence_binds_all_local_corrections():
++    from forge_factory.lrtx import swe3_review
++    records = []
++    final_items = {}
++    for key in ('a', 'b'):
++        finding = {'finding_id': f'items/{key}/IQ-01', 'group': 'items', 'scope_id': key, 'check': 'IQ-01',
++                   'status': 'FINDING', 'receipt': f'original-{key}', 'evaluation': 'Original defect'}
++        final_items[key] = {'IQ-01': {'status': 'PASS', 'receipt': f'combined-{key}'}}
++        records.append({'stamp': {'finding': finding, 'plan': {'action': 'USPEC', 'target': key},
++                                  'baseline': 'parent', 'checklist_receipt': f'checklist-{key}'},
++                        'baseline': f'local-{key}', 'sha256': f'proof-{key}', 'operation': key,
++                        'finding': finding['finding_id'], 'verdicts': {key: {'IQ-01': {'status': 'PASS'}}}})
++    evidence = swe3_review.unit_rework_evidence(batch.batch_stamp(records), 'U', final_items, {}, 'combined')
++    corrections = evidence['ordered_local_corrections']
++    assert [row['assigned_finding'] for row in corrections] == ['items/a/IQ-01', 'items/b/IQ-01']
++    assert [row['local_proof'] for row in corrections] == ['proof-a', 'proof-b']
++    assert all(row['local_review']['checks'] == {'PASS': 1} for row in corrections)
++
++
++def test_ordinary_fallback_refuses_unrelated_sealed_selection(tmp_path):
++    revision = tmp_path / 'revisions/00001'
++    detail = revision/'detailed-design'
++    detail.mkdir(parents=True)
++    selection = batch.sealed({'order': 'other-order', 'attempt': 37, 'parent': 'other-parent',
++                              'primary': 'items/b/IQ-01', 'targets': ['items/b/IQ-01','items/a/IQ-01']})
++    batch.save_once(revision/'batch-selection.json', selection)
++    batch.save_once(revision/'batch-fallback.json', batch.sealed({'selection': selection['sha256'],
++                     'reason': 'REJECTED', 'component_counts': {'REJECTED': 1}}))
++    tasks.save(revision/'batch-components/1/detailed-design/batch-component.json', batch.sealed({
++        'finding': 'items/b/IQ-01', 'parent': 'other-parent', 'status': 'REJECTED'}))
++    with pytest.raises(ValueError, match='FALLBACK_UNBOUND'):
++        batch.verify_single_boundary(tmp_path, {'order_sha256': 'order'}, detail, tmp_path/'old', tmp_path/'new',
++                                     {'parent': 'parent', 'finding': 'items/a/IQ-01'})
+diff --git a/factory/python/tests/test_swe3_contract_descriptions.py b/factory/python/tests/test_swe3_contract_descriptions.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..67d6c582703f9787f1db6c39ba0ef78319b7669a
+--- /dev/null
++++ b/factory/python/tests/test_swe3_contract_descriptions.py
+@@ -0,0 +1,116 @@
++from copy import deepcopy
++
++import pytest
++
++from forge_factory.lrtx import swe3_design as design, swe3_tasks as tasks
++
++
++@pytest.mark.parametrize("placeholder", ["NOPE", "...", "NO", "no", "  ", "TBD", "placeholder", "yes",
++                                        "???", "NO.", "TBD.", "placeholder."])
++def test_descriptions_reject_explicit_placeholders(placeholder):
++    contract = {"concurrency": placeholder, "effects": "Reads the caller-owned input without modifying it."}
++    issues = design.contract_description_issues(contract)
++    assert len(issues) == 1 and issues[0].startswith("SWE3_CONTRACT_DESCRIPTION:concurrency:")
++    assert design.contract_identifier_fields(contract, issues) == ("concurrency",)
++
++
++def test_explicit_absence_is_a_valid_description():
++    contract = {"concurrency": "No internal lock is taken; caller owns synchronization.",
++                "effects": "No write occurs to the passed object."}
++    assert design.contract_description_issues(contract) == []
++
++
++def test_recovery_preserves_other_retained_fields(tmp_path):
++    original = {"purpose": "Report the input status.", "concurrency": "NOPE", "effects": "..."}
++    corrected = {"concurrency": "Caller owns synchronization around the status read.",
++                 "effects": "Reads the status without changing the input."}
++    retained_body = {"answer": original, "key": "retained-key", "task": "design-Peripheral_Inspect"}
++    retained = {**retained_body, "receipt_sha256": tasks.identity(retained_body)}
++    schema = tasks.obj(**{field: {"type": "string"} for field in original})
++
++    class FixtureRunner:
++        run = tmp_path
++
++        def perform(self, role, task, instructions, sources, schema, verify, **kwargs):
++            assert role == "author"
++            if kwargs.get("proposal_only"):
++                assert kwargs["include_retained_author_receipt"]
++                assert verify(original) == []
++                assert verify({**original, **corrected})
++                return retained
++            assert task == "fill-contract-descriptions-Peripheral_Inspect"
++            assert set(schema["properties"]) == set(corrected)
++            assert verify(corrected) == []
++            assert verify({**corrected, "purpose": "Alter unrelated scope."})
++            return {"answer": corrected, "receipt_sha256": "correction-receipt"}
++
++    before=deepcopy(retained)
++    result=design.recover_contract_descriptions(FixtureRunner(), retained_body["task"], "Peripheral_Inspect",
++                                                "Design operation.", [], schema, design.contract_description_issues, [])
++    assert result["answer"] == {**original, **corrected}
++    assert retained == before
++    assert result["prior_description_receipt"] == retained["receipt_sha256"]
++    assert result["description_repair_receipt"] == "correction-receipt"
++    assert tasks.read(tmp_path/"tasks"/retained_body["task"]/"retained-key.json") == result
++
++
++@pytest.mark.parametrize("legacy_schema", [True, False])
++def test_normal_design_recovers_each_exact_retained_binding_variant(tmp_path, monkeypatch, legacy_schema):
++    operation = "Peripheral_Status"
++    bundle = {"source":tmp_path,"delivery":{"files":[]},
++              "functions":{operation:{"name":operation,"returns":"void","params":[]}},
++              "catalog":{operation:{"text":f"void {operation}(void) {{ }}"}}}
++    monkeypatch.setattr(design,"op_material",lambda *args,**kwargs:[])
++    original={key:"Evidence" for key in design.DESIGN["required"]}
++    original.update(parameters=[],ordered_behavior=["Return without changing state."],
++                    verification_observations=["Observe the unchanged state."],concurrency="NOPE",effects="...")
++    correction={"concurrency":"The delivered implementation accesses no shared state.",
++                "effects":"The delivered implementation performs no state change."}
++    body={"answer":original,"key":"retained-key","task":"design-"+operation}
++    previous={**body,"receipt_sha256":tasks.identity(body)}
++    visited=[]
++
++    def perform(runner,role,task,prompt,material,schema,verify,**kwargs):
++        assert role=="author"
++        if task.startswith("fill-contract-descriptions-"):
++            assert verify(correction)==[]
++            return {"answer":correction,"receipt_sha256":"repair-receipt"}
++        assert task=="design-"+operation
++        initial="Bind preconditions" not in prompt
++        if kwargs.get("receipt_only"):
++            assert verify(original)
++            return None
++        if kwargs.get("proposal_only"):
++            if not verify(original):
++                visited.append(initial)
++                return previous if initial==legacy_schema else None
++            return None
++        pytest.fail("Exact retained contract was needlessly reauthored")
++
++    monkeypatch.setattr(tasks.TaskRunner,"perform",perform)
++    runner=object.__new__(tasks.TaskRunner);runner.previous=tmp_path;runner.run=tmp_path/"current"
++    result=design.design_operation(runner,bundle,{},operation)
++    assert result["answer"]=={**original,**correction}
++    assert visited==([True] if legacy_schema else [True,False])
++
++
++def test_valid_later_contract_receipt_precedes_incomplete_draft(tmp_path, monkeypatch):
++    operation="Peripheral_Status"
++    bundle={"source":tmp_path,"delivery":{"files":[]},
++            "functions":{operation:{"name":operation,"returns":"void","params":[]}},
++            "catalog":{operation:{"text":f"void {operation}(void) {{ }}"}}}
++    monkeypatch.setattr(design,"op_material",lambda *args,**kwargs:[])
++    valid={key:"Evidence" for key in design.DESIGN["required"]}
++    valid.update(parameters=[],ordered_behavior=["Return without changing state."],
++                 verification_observations=["Observe unchanged state."],concurrency="No shared state is accessed.",
++                 effects="The delivered operation performs no state change.")
++    saved={"answer":valid,"receipt_sha256":"already-validated"}
++
++    def perform(runner,role,task,prompt,material,schema,verify,**kwargs):
++        assert kwargs.get("receipt_only"), "Known binding variants must be checked before draft recovery."
++        assert verify(valid)==[]
++        return saved if "Bind preconditions" in prompt else None
++
++    monkeypatch.setattr(tasks.TaskRunner,"perform",perform)
++    runner=object.__new__(tasks.TaskRunner);runner.previous=tmp_path;runner.run=tmp_path/"current"
++    assert design.design_operation(runner,bundle,{},operation)==saved
+diff --git a/factory/python/tests/test_swe3_latent_findings.py b/factory/python/tests/test_swe3_latent_findings.py
+index ff85c374ce1727de06325a12221ccd693b09a439..d007fe1c34fc73561ded12c78f03929258467b08 100644
+--- a/factory/python/tests/test_swe3_latent_findings.py
++++ b/factory/python/tests/test_swe3_latent_findings.py
+@@ -95,6 +95,146 @@ def test_negative_independent_confirmation_is_not_progress(evidence):
+     assert not native.progress(adjusted,evidence[8])['progress']
+ 
+ 
++def boundary_fixture(evidence, monkeypatch):
++    from forge_factory.lrtx import swe3_design, swe3_sources
++
++    root,order,criteria,parent,trial,old_ins,new_ins,old,new,assigned,plan=evidence
++    previous_key='units/SWU-1/'+latent.CRITERION
++    key='units/SWU-1/'+latent.BOUNDARY_CRITERION
++    order.update(latent_finding_reconciliation_version=3, architecture='architecture', source='source',
++                 input_receipt='verified-upstream', units=[{'id':'SWU-1','operations':[{'operation':'operation_b'}]}])
++    old_ins['verdicts']['units']['SWU-1'][latent.BOUNDARY_CRITERION] = old_ins['verdicts']['units']['SWU-1'].pop(latent.CRITERION)
++    new_ins['verdicts']['units']['SWU-1'][latent.BOUNDARY_CRITERION] = new_ins['verdicts']['units']['SWU-1'].pop(latent.CRITERION)
++    new['findings'][0].update(finding_id=key, check=latent.BOUNDARY_CRITERION)
++    old['approved']=[key if item==previous_key else item for item in old['approved']]
++    old['passed_ids']=[key];old['inventory']=[key];new['inventory']=[key]
++    new['holds']=[key];new['mandatory_findings']=[key]
++    old['inspection_sha256']=tasks.identity(old_ins);new['inspection_sha256']=tasks.identity(new_ins)
++    view_text='@startuml\ncomponent Boundary\n@enduml\n'
++    view_path='workproducts/SWE.3/views/SWU-1-static.puml'
++    view={'path':view_path,'sha256':hashlib.sha256(view_text.encode()).hexdigest()}
++    for snapshot in (parent,trial):
++        catalog=tasks.read(snapshot/latent.INTERFACE)
++        catalog['views']['SWU-1-static']=view
++        tasks.save(snapshot/latent.INTERFACE,catalog)
++        (snapshot/view_path).parent.mkdir(parents=True,exist_ok=True)
++        (snapshot/view_path).write_text(view_text)
++    contract=tasks.read(parent/latent.INTERFACE)['operations']['operation_b']
++    bundle={'handoff':{'receipt_sha256':'verified-upstream'},'catalog':{'operation_b':{
++        'path':contract['path'],'locator':contract['locator'],'sha256':contract['source_sha256']}}}
++    monkeypatch.setattr(swe3_sources,'open_sources',lambda *args:bundle)
++    authority=[tasks.source('approved-operation-boundary','The caller owns the input validation obligation.')]
++    monkeypatch.setattr(swe3_design,'op_material',lambda *args:authority)
++    monkeypatch.setattr(review,'check_lists',lambda _: {latent.BOUNDARY_CRITERION:'Assess the boundary evidence.'})
++    return key, bundle, authority
++
++
++def test_boundary_parent_confirmation_is_scoped_and_preserves_mandatory_finding(evidence,monkeypatch):
++    key,bundle,authority=boundary_fixture(evidence,monkeypatch)
++    entries=latent.basis(*evidence)
++    assert len(entries)==1 and entries[0][0]['schema']==latent.BOUNDARY_SCHEMA
++    assert entries[0][0]['parent_boundary_evidence_sha256']==tasks.identity(entries[0][4])
++    assert entries[0][4]['operation_authority']['operation_b']==authority
++    assert entries[0][4]['views']['SWU-1-static']['plantuml'].startswith('@startuml')
++    original=entries[0][4]
++    sources=latent.boundary_confirmation_sources([tasks.source('existing-authority',authority[0]['text'])],original)
++    by_path={row['path']:row for row in sources}
++    index=json.loads(by_path['frozen-parent-boundary-evidence']['text'])
++
++    def content(reference):
++        value=by_path[reference['source']]
++        assert value['sha256']==reference['sha256']
++        return value['text']
++
++    reconstructed={'architecture_receipt':index['architecture_receipt'],'units':index['units']}
++    for section in ('contracts','unit_specifications'):
++        reconstructed[section]={name:json.loads(content(ref)) for name,ref in index[section].items()}
++    reconstructed['views']={name:{**view,'plantuml':content(view['plantuml'])} for name,view in index['views'].items()}
++    reconstructed['operation_authority']={name:[{'path':row['path'],'sha256':row['sha256'],'text':content(row)}
++                                                for row in refs] for name,refs in index['operation_authority'].items()}
++    assert reconstructed==original
++    assert index['operation_authority']['operation_b'][0]['source']=='existing-authority'
++
++    class BoundaryInspector(FixtureInspector):
++        def perform(self,role,task,prompt,sources,schema,verify,**kwargs):
++            self.calls.append((role,task))
++            assert any(s['path']=='frozen-parent-boundary-evidence' for s in sources)
++            assert kwargs['criteria']==['Assess the boundary evidence.']
++            answer={'status':'CONFIRMED','defect_kind':'BOUNDARY_EVIDENCE',
++                    'quotation':schema['properties']['quotation']['enum'][0], 'evaluation':'Same boundary evidence defect.',
++                    'evidence_source':'sealed-delivered-function','evidence_quotation':'void operation_b(void) {}'}
++            assert verify(answer)==[]
++            assert verify({**answer,'defect_kind':'OTHER'})
++            assert verify({**answer,'evidence_quotation':'fabricated quotation'})
++            return {'role':'swe3-inspector','model':self.roles['inspector'],'answer':answer,
++                    'receipt_sha256':tasks.identity({'task':task,'answer':answer,'sources':sources})}
++
++    adjusted,proofs=latent.reconcile(BoundaryInspector(),*evidence)
++    assert len(proofs)==1 and key in adjusted['mandatory_findings'] and key in evidence[8]['mandatory_findings']
++    assert key not in adjusted['approved'] and key not in evidence[8]['approved']
++    assert native.progress(adjusted,evidence[8])['progress']
++    assert key in evidence[7]['approved']
++    assert latent.reconcile(FixtureInspector('NOT_CONFIRMED'),*evidence)[1]==[]
++    evidence[1]['latent_finding_reconciliation_version']=2
++    assert latent.basis(*evidence)==[]
++    evidence[1]['latent_finding_reconciliation_version']=3
++    bundle['catalog']['operation_b']['locator']='wrong:L1-L1'
++    assert latent.basis(*evidence)==[]
++    bundle['catalog']['operation_b']['locator']='operation_b:L2-L2'
++    row=evidence[8]['findings'][0]
++    original_evaluation=row['evaluation']
++    row['evaluation']+=' Also depends on operation_a.'
++    evidence[6]['verdicts']['units']['SWU-1'][latent.BOUNDARY_CRITERION]['evaluation']=row['evaluation']
++    evidence[8]['inspection_sha256']=tasks.identity(evidence[6])
++    assert latent.basis(*evidence)==[]
++    row['evaluation']=original_evaluation
++    evidence[6]['verdicts']['units']['SWU-1'][latent.BOUNDARY_CRITERION]['evaluation']=original_evaluation
++    evidence[8]['inspection_sha256']=tasks.identity(evidence[6])
++    assert latent.basis(*evidence)
++    bundle['handoff']['receipt_sha256']='changed-upstream'
++    assert latent.basis(*evidence)==[]
++
++
++def test_boundary_receipt_only_replay_refuses_missing_or_altered_authority_quote(evidence,monkeypatch):
++    boundary_fixture(evidence,monkeypatch)
++    root,order,criteria,parent,trial,old_ins,new_ins,old,new,assigned,plan=evidence
++    entry=latent.basis(*evidence)[0]
++    monkeypatch.setattr(tasks.profile,'load',lambda _: {'runtime':{'context_limit_tokens':10000},'local_only':True,'_sha256':'profile-digest'})
++    monkeypatch.setattr(tasks.profile,'role_models',lambda _:order['roles'])
++    monkeypatch.setattr(tasks.structured,'skill',lambda _: {'sha256':'fixture-skill'})
++    monkeypatch.setattr(tasks.structured,'packet',lambda **kw:kw)
++    monkeypatch.setattr(tasks.structured,'semantic_key',tasks.identity)
++    monkeypatch.setattr(tasks.structured,'call',lambda *a,**k:pytest.fail('receipt-only replay dispatched a model'))
++    runner=tasks.TaskRunner(trial.parent.parent.parent/'workspace',root,order['profile'],criteria['sha256'],local_receipts_only=True)
++    lookup=[]; real_lookup=tasks.checked_receipt
++
++    def capture(file,key,**kwargs):
++        lookup.append((file,key))
++        return real_lookup(file,key,**kwargs)
++
++    monkeypatch.setattr(tasks,'checked_receipt',capture)
++    with pytest.raises(tasks.CheckpointImportMiss):
++        latent.confirm(runner,criteria,entry)
++    receipt_path,receipt_key=lookup[-1]
++    answer={'status':'CONFIRMED','defect_kind':'BOUNDARY_EVIDENCE','quotation':entry[1]['statement'],
++            'evaluation':'The asserted boundary issue is pre-existing.','evidence_source':'sealed-delivered-function',
++            'evidence_quotation':'void operation_b(void) {}'}
++    body={'key':receipt_key,'task':receipt_path.parent.name,'role':'swe3-inspector','model':'inspector-model',
++          'skill':'fixture-skill','packet':tasks.identity(entry[0]),'at':'fixture-time','answer':answer}
++    tasks.save(receipt_path,{**body,'receipt_sha256':tasks.identity(body)})
++    adjusted,proofs=latent.reconcile(runner,*evidence)
++    assert proofs and native.progress(adjusted,new)['progress']
++    decision={'preexisting_findings':proofs,'accepted':True,'target_closed':True,'finding':assigned['finding_id'],
++              'checklist':'checklist','author_checkoff':'checkoff','outcome':latent.OUTCOME,'closed':[assigned['finding_id']],
++              'introduced':[],'lost_approvals':[],'outstanding_findings':1}
++    monkeypatch.setattr(early,'author_receipt',lambda root,order,task,expected:{'answer':plan})
++    assert latent.verify_reconciliation(root,order,criteria,parent,trial,old_ins,new_ins,old,new,decision)==adjusted
++    altered={**body,'answer':{**answer,'evidence_quotation':'invented source evidence'}}
++    tasks.save(receipt_path,{**altered,'receipt_sha256':tasks.identity(altered)})
++    with pytest.raises(tasks.CheckpointImportMiss):
++        latent.verify_reconciliation(root,order,criteria,parent,trial,old_ins,new_ins,old,new,decision)
++
++
+ @pytest.mark.parametrize('change',['changed_item','changed_contract','changed_source','bad_quote','unknown_loss','legacy','wrong_scope','prior_item_finding'])
+ def test_only_exact_unchanged_local_defect_is_eligible(evidence,change):
+     root,order,criteria,parent,trial,old_ins,new_ins,old,new,assigned,plan=evidence
+@@ -130,7 +270,8 @@ def test_receipt_only_replay_and_altered_evidence(evidence,monkeypatch):
+         latent.verify_reconciliation(*args)
+ 
+ 
+-def test_native_ledger_and_successor_reuse_require_exact_parent_receipt(tmp_path,monkeypatch):
++@pytest.mark.parametrize('latent_version',[1, 2, 3])
++def test_native_ledger_and_successor_reuse_require_exact_parent_receipt(tmp_path,monkeypatch,latent_version):
+     """Use sealed native baselines, native assessment and the real receipt-only TaskRunner."""
+     from forge_factory.common import sha256_file
+     from forge_factory.lrtx import swe3_design as design, swe3_handoff, swe3_vendor as vendor
+@@ -146,7 +287,7 @@ def test_native_ledger_and_successor_reuse_require_exact_parent_receipt(tmp_path
+               'per_unit':['S3-SP-01'],'whole_detailed_design':[]}
+     common={'input_receipt':'same-source','criteria_sha256':'criteria','profile':'fixture-profile','profile_sha256':'profile-digest',
+             'module_rules_sha256':'rules','roles':{'author':'author-model','inspector':'inspector-model'},
+-            'acceptance_evidence_version':1,'latent_finding_reconciliation_version':1,'units':[{'id':unit,'operations':[{'operation':op},{'operation':other}]}]}
++            'acceptance_evidence_version':1,'latent_finding_reconciliation_version':latent_version,'units':[{'id':unit,'operations':[{'operation':op},{'operation':other}]}]}
+     order={**common,'work_order':'WO-PREV','previous':None};order['order_sha256']=identity(order)
+     successor={**common,'work_order':'WO-NEXT','previous':str(root)};successor['order_sha256']=identity(successor)
+     tasks.save(root/'order.json',order);tasks.save(current/'order.json',successor)
+diff --git a/factory/python/tests/test_swe3_review_duplicate.py b/factory/python/tests/test_swe3_review_duplicate.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..b2b464db03ccc9fc5fa25c35fd737644f6980058
+--- /dev/null
++++ b/factory/python/tests/test_swe3_review_duplicate.py
+@@ -0,0 +1,31 @@
++from forge_factory.lrtx import swe3_review as review, swe3_tasks as tasks
++
++
++def test_review_integrity_does_not_duplicate_existing_item_correction():
++    action = "Split the two independently verifiable obligations."
++    current = {"unit_specification": "USPEC-LL-01-00001", "check": "IQ-05", "status": "FINDING",
++               "classification": "TECHNICAL", "action": action, "evidence": "item-receipt"}
++    sources = [tasks.source("unit-IQ-findings", [current]),
++               tasks.source("review-evidence", "The recorded review omitted its supporting receipt.")]
++    duplicate = {"status": "FINDING", "classification": "TECHNICAL", "work_product": "USPEC",
++                 "target": current["unit_specification"], "action": action, "reference": "E01",
++                 "quotation": "Split the two independently verifiable obligations.",
++                 "evaluation": "The individual finding is accurate and correctly scoped."}
++    separate = {**duplicate, "action": "Include the missing review receipt.", "reference": "E02",
++                "quotation": "The recorded review omitted its supporting receipt.",
++                "evaluation": "The review record lacks evidence."}
++    passed = {**duplicate, "status": "PASS", "classification": "NONE", "work_product": "NONE",
++              "target": "", "action": ""}
++
++    class FixtureInspector:
++        def perform(self, role, task, instructions, evidence, schema, verify, **kwargs):
++            assert role == "inspector"
++            assert any("SWE3_REVIEW_IQ_FINDING_DUPLICATE:S3-RV-01" in issue
++                       for issue in verify({"S3-RV-01": duplicate}))
++            assert verify({"S3-RV-01": separate}) == []
++            assert verify({"S3-RV-01": passed}) == []
++            return {"answer": {"S3-RV-01": passed}, "receipt_sha256": "review-receipt", "task": task}
++
++    verdict = review.inspect(FixtureInspector(), "SWU-LL-01", [("S3-RV-01", "Audit review integrity.")], sources)
++    assert verdict["S3-RV-01"]["status"] == "PASS"
++    assert current["status"] == "FINDING"

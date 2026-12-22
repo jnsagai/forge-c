@@ -1,0 +1,535 @@
+{
+  "admission": {
+    "request_sha256": "38aeaa5c4e9a55f692e54b4c2c8f780dfd43532176733654a539bb481307e3b6",
+    "role_reviews": {
+      "author": {
+        "changes": {
+          "FACTORY_RUNTIME_DIFF": "APPROVE",
+          "LCAPA-545": "APPROVE",
+          "LCAPA-546": "APPROVE",
+          "LCAPA-547": "APPROVE",
+          "LCAPA-548": "APPROVE"
+        },
+        "evaluation_sha256": "1868d88213fce002f9282c83457b93cc11e58136a3c0513bfb03476ff0a8a23a",
+        "request": "38aeaa5c4e9a55f692e54b4c2c8f780dfd43532176733654a539bb481307e3b6",
+        "role_receipt": "f46559eda84d6005a92932ac4c5cab905ca0521845f07fce9942f7172b23bbfa"
+      },
+      "continuous-improvement": {
+        "changes": {
+          "FACTORY_RUNTIME_DIFF": "APPROVE",
+          "LCAPA-545": "APPROVE",
+          "LCAPA-546": "APPROVE",
+          "LCAPA-547": "APPROVE",
+          "LCAPA-548": "APPROVE"
+        },
+        "evaluation_sha256": "cb27da774982d9b836b745910b7481ccf8e22c400064dd64883b665c14dbbd49",
+        "request": "38aeaa5c4e9a55f692e54b4c2c8f780dfd43532176733654a539bb481307e3b6",
+        "role_receipt": "ace08b646cd7f417177eed162cbce435445dfcdd68fd70e2cefcf46987f13ee3"
+      },
+      "inspector": {
+        "changes": {
+          "FACTORY_RUNTIME_DIFF": "APPROVE",
+          "LCAPA-545": "APPROVE",
+          "LCAPA-546": "APPROVE",
+          "LCAPA-547": "APPROVE",
+          "LCAPA-548": "APPROVE"
+        },
+        "evaluation_sha256": "c5ea957792e6a921795633f3cdf62acf28c3ad29c6ef3306bfc4c21b36654562",
+        "request": "38aeaa5c4e9a55f692e54b4c2c8f780dfd43532176733654a539bb481307e3b6",
+        "role_receipt": "3d8585756321d2703ce06a9452b7afd78c9df2b86e2ffa4bfcc1ff141d1d30fd"
+      },
+      "maintainer": {
+        "changes": {
+          "FACTORY_RUNTIME_DIFF": "APPROVE",
+          "LCAPA-545": "APPROVE",
+          "LCAPA-546": "APPROVE",
+          "LCAPA-547": "APPROVE",
+          "LCAPA-548": "APPROVE"
+        },
+        "evaluation_sha256": "df9a333821c1b20d13f5cf3559e3ec99d64d8d08cdb4541f9844c0734b7eb1f8",
+        "request": "38aeaa5c4e9a55f692e54b4c2c8f780dfd43532176733654a539bb481307e3b6",
+        "role_receipt": "126fad7f56b6cc159e89ea976ab449455660af4114a99bf7f4cdf31f9adcb9de"
+      },
+      "supervisor": {
+        "changes": {
+          "FACTORY_RUNTIME_DIFF": "APPROVE",
+          "LCAPA-545": "APPROVE",
+          "LCAPA-546": "APPROVE",
+          "LCAPA-547": "APPROVE",
+          "LCAPA-548": "APPROVE"
+        },
+        "evaluation_sha256": "5d3a2ea4b10a182ab187da475b7d9d60504c0056df638eeab557674a648c3c82",
+        "request": "38aeaa5c4e9a55f692e54b4c2c8f780dfd43532176733654a539bb481307e3b6",
+        "role_receipt": "48afdc75f171212de1aecc5cc973c58adf47dec4bece2826c9e40b6c03493d0f"
+      }
+    },
+    "worker_command": {
+      "previous": "WO-F014-SWE3-TIMM-20261211-31",
+      "source": "source-03ccd9675e815af4",
+      "through": "handoff",
+      "work_order": "WO-F014-SWE3-TIMM-20261211-32"
+    },
+    "worker_run": {
+      "at": "2026-12-22T06:24:15.039053Z",
+      "exit": 0,
+      "fabro_run_id": "01MAE6R0YN24HZFCBR4382CKQG",
+      "work_order": "WO-F014-SWE3-TIMM-20261211-32"
+    }
+  },
+  "observed_utc": "2026-12-22T06:31:49+00:00",
+  "predecessor": {
+    "accepted_baseline": "307aa6a3d4c79436e60a4dd053b9ecad44fc27e1fabb6b89a00b8724554acea0",
+    "candidate_replay_identical": true,
+    "candidate_replay_model_calls": 0,
+    "fabro_run_id": "01MADCYVE0D4Q5W61J9PYPGDHE",
+    "files": {
+      "offline_review.json": "7e3f067a29cdbe4b03a10f5bbd834bb2b53a332e6d1c0ab159bba24a28bd39ed",
+      "order.json": "235f285cfba4e8a083832600c421fa90ec0754c0aea05be4b75127bbc6d210fd",
+      "rework-progress.json": "3a064040b05cbe6e3c6aeda1728e51dc75d072649d6df3f3a336c492ae3c2cfb",
+      "status.json": "7c42e49303300c4effbd61e6af4b6e9eeb34ec632aa59ecb2fcd03e3823d1c19"
+    },
+    "formal_passed": 286,
+    "formal_total": 329,
+    "ledger_seal": "465420a5f103bd401395238cacd5238e2e11cb58a318c3c84b4e7debde73229d",
+    "mandatory_holds": 611,
+    "native_handoff_receipt": "5c346c09a57baa4674de95c4cd2aaed704a2b9b981e0acd4f73d517c12bc060c",
+    "open_findings": 612,
+    "order_sha256": "988371d53ac67cd724a7570c5a164955a081e15fc5be2464dc5aad9bfd652ced",
+    "status": {
+      "at": "2026-12-22T03:49:59.306727Z",
+      "completed": 286,
+      "package": "BLOCKED",
+      "phase": "SWE.3",
+      "stage": "handoff",
+      "state": "HOLD",
+      "total": 329,
+      "work_order": "WO-F014-SWE3-TIMM-20261211-31"
+    },
+    "stop": {
+      "comparisons": [
+        "21a567f353ce7010bd0fbe73c011cf94e82cda1e73f482bd2c2ae2c7f65016be",
+        "8c20e2c61819d69134be2d2a8700d43e90b7c42bfcc3ba5cc0c200c913f109d8",
+        "ed5dd38c8458a73f0629c146070b5f53bb73f43b0b078c343fa4c66becae7fc2"
+      ],
+      "completed": 3,
+      "inspection_sha256": "5014e117429c8c316e540d9939ea9bebee53aa79d28d5d817dcf9cb558683008",
+      "limit": 3,
+      "reason_code": "NO_VERIFIED_PROGRESS"
+    },
+    "terminal_kind": "HANDOFF_UNACCEPTED",
+    "terminal_reason": "SWE3_HANDOFF_NOT_ACCEPTED:BLOCKED:HOLD",
+    "terminal_record_sha256": "67cf4cc89a5861f17d9568cddcf598de69472c2119418599cdf635208eafa0e4",
+    "trials": [
+      {
+        "accepted": false,
+        "attempt": 1,
+        "closed": [
+          "items/USPEC-HAL-01-07014/IQ-05",
+          "items/USPEC-HAL-01-07014/IQ-11"
+        ],
+        "decision_sha256": "f79f0362f0725c8e33e32151039ff49a2a98208a16d252d61508ec2e00f82bff",
+        "finding": "items/USPEC-HAL-01-07014/IQ-05",
+        "inspected": "a0f5970cd92ccf82472fa7cea1f90bd68abee2156957c146ccf723c9ee877193",
+        "introduced": [
+          "units/SWU-HAL-01/S3-DD-05",
+          "units/SWU-HAL-01/S3-RV-01"
+        ],
+        "lost_approvals": [
+          "units/SWU-HAL-01/S3-DD-05",
+          "units/SWU-HAL-01/S3-RV-01"
+        ],
+        "parent": "5089edc121d07389b690bee36fbd4402ee4332a301bc3822348f435cc11d52fc",
+        "target_closed": false,
+        "trial": "74a0fbb9fdf999095bdabfe21711b749e75fb6f1579de552bfda4f157b962d56"
+      },
+      {
+        "accepted": true,
+        "attempt": 2,
+        "closed": [
+          "items/USPEC-HAL-01-07014/IQ-05",
+          "items/USPEC-HAL-01-07014/IQ-11"
+        ],
+        "decision_sha256": "11d01f5947fb15301a3f356f62a0b2db063ccc5ed7036fecdc916a7cf625069f",
+        "finding": "items/USPEC-HAL-01-07014/IQ-05",
+        "inspected": "5014e117429c8c316e540d9939ea9bebee53aa79d28d5d817dcf9cb558683008",
+        "introduced": [],
+        "lost_approvals": [],
+        "parent": "5089edc121d07389b690bee36fbd4402ee4332a301bc3822348f435cc11d52fc",
+        "target_closed": true,
+        "trial": "307aa6a3d4c79436e60a4dd053b9ecad44fc27e1fabb6b89a00b8724554acea0"
+      },
+      {
+        "accepted": false,
+        "attempt": 3,
+        "closed": [
+          "items/USPEC-HAL-01-09007/IQ-05"
+        ],
+        "decision_sha256": "21a567f353ce7010bd0fbe73c011cf94e82cda1e73f482bd2c2ae2c7f65016be",
+        "finding": "items/USPEC-HAL-01-09007/IQ-05",
+        "inspected": "b1234b3d6687c8c5eff0e6dae867b58a61066a26379d97512db80bae94e1bec7",
+        "introduced": [
+          "items/USPEC-HAL-01-09008/IQ-12"
+        ],
+        "lost_approvals": [],
+        "parent": "307aa6a3d4c79436e60a4dd053b9ecad44fc27e1fabb6b89a00b8724554acea0",
+        "target_closed": false,
+        "trial": "ed6fe0aa527a62df9f41c9f9bf4c48087f6e71ca0efa3c6f8589c7daaa1f9f6c"
+      },
+      {
+        "accepted": false,
+        "attempt": 4,
+        "closed": [
+          "items/USPEC-HAL-01-09007/IQ-05"
+        ],
+        "decision_sha256": "8c20e2c61819d69134be2d2a8700d43e90b7c42bfcc3ba5cc0c200c913f109d8",
+        "finding": "items/USPEC-HAL-01-09007/IQ-05",
+        "inspected": "78389527692f44b06ac2f2dcc1427eb280c83184e5c732cdb60495258e0965ed",
+        "introduced": [
+          "whole/whole/S3-WH-01",
+          "whole/whole/S3-WH-02"
+        ],
+        "lost_approvals": [
+          "whole/whole/S3-WH-01",
+          "whole/whole/S3-WH-02"
+        ],
+        "parent": "307aa6a3d4c79436e60a4dd053b9ecad44fc27e1fabb6b89a00b8724554acea0",
+        "target_closed": false,
+        "trial": "db65c183c3cb665c7ef9f891f42dd77e148772c37911e08928bde77269f5a0f9"
+      },
+      {
+        "accepted": false,
+        "attempt": 5,
+        "closed": [
+          "items/USPEC-HAL-01-09007/IQ-05"
+        ],
+        "decision_sha256": "ed5dd38c8458a73f0629c146070b5f53bb73f43b0b078c343fa4c66becae7fc2",
+        "finding": "items/USPEC-HAL-01-09007/IQ-05",
+        "inspected": "c9b531e14f434139ed2b6b2657a2e8734b204adc310f7a8ec23fc1aef06d55bf",
+        "introduced": [
+          "sets/SWU-HAL-01/SQ-05"
+        ],
+        "lost_approvals": [
+          "sets/SWU-HAL-01/SQ-05"
+        ],
+        "parent": "307aa6a3d4c79436e60a4dd053b9ecad44fc27e1fabb6b89a00b8724554acea0",
+        "target_closed": false,
+        "trial": "460f9ecae3f3bdf41f2fb09b9e1137e41ec3e35e3b5f7603754d88b3298f864b"
+      }
+    ],
+    "work_order": "WO-F014-SWE3-TIMM-20261211-31"
+  },
+  "qualification": {
+    "archived_decision_sha256": "678aec6c6bcf047f0aba4a75c01e221e40553c564f135b8b00150de2ee310965",
+    "automated_deployment_allowed_by_offline_decision": false,
+    "baseline_revision": "b2cbae452e948087a79a17ab79ac3296cc11b4f5",
+    "candidate_revision": "d5805fdaa73934b90f008d5a24abfa5622aabfb7",
+    "contrasts": {
+      "LCAPA-545": {
+        "baseline": {
+          "revision": "b2cbae452e948087a79a17ab79ac3296cc11b4f5",
+          "run_id": "rr-51f684a8702b8e1d5361",
+          "verdict": "SYMPTOM_PRESENT"
+        },
+        "candidate": [
+          {
+            "revision": "d5805fdaa73934b90f008d5a24abfa5622aabfb7",
+            "role": "CANDIDATE",
+            "run_id": "rr-93186c6ce038091d13f8",
+            "verdict": "SYMPTOM_ABSENT"
+          },
+          {
+            "revision": "d5805fdaa73934b90f008d5a24abfa5622aabfb7",
+            "role": "REGRESSION",
+            "run_id": "rr-466f41b7cb348288217f",
+            "verdict": "SYMPTOM_ABSENT"
+          }
+        ],
+        "contrast_seal": "641778a6d5b2710fa379247c602ec3ac9073923f1bd8ecd3e81f3cfa05018840",
+        "prevention": {
+          "log_sha256": "96fe637c51b1566355cadbb9678fdb0db7d6977e7b196b95a0377576de2c9fce",
+          "revision": "d5805fdaa73934b90f008d5a24abfa5622aabfb7",
+          "run_id": "rr-2a297e76789122e5a899",
+          "verdict": "SYMPTOM_ABSENT"
+        },
+        "reproducer": "RPR-545"
+      },
+      "LCAPA-546": {
+        "baseline": {
+          "revision": "b2cbae452e948087a79a17ab79ac3296cc11b4f5",
+          "run_id": "rr-f9a972c7df1a4d1c6cc6",
+          "verdict": "SYMPTOM_PRESENT"
+        },
+        "candidate": [
+          {
+            "revision": "d5805fdaa73934b90f008d5a24abfa5622aabfb7",
+            "role": "CANDIDATE",
+            "run_id": "rr-e08836f942a8c498821d",
+            "verdict": "SYMPTOM_ABSENT"
+          },
+          {
+            "revision": "d5805fdaa73934b90f008d5a24abfa5622aabfb7",
+            "role": "REGRESSION",
+            "run_id": "rr-c28b1fe5a1f2331581eb",
+            "verdict": "SYMPTOM_ABSENT"
+          }
+        ],
+        "contrast_seal": "9976ebf53479e165075469e3f2370e6a43ea9d515a7e03298451f2c4c52243bc",
+        "prevention": {
+          "log_sha256": "96fe637c51b1566355cadbb9678fdb0db7d6977e7b196b95a0377576de2c9fce",
+          "revision": "d5805fdaa73934b90f008d5a24abfa5622aabfb7",
+          "run_id": "rr-a621768222f65d776a78",
+          "verdict": "SYMPTOM_ABSENT"
+        },
+        "reproducer": "RPR-546"
+      },
+      "LCAPA-547": {
+        "baseline": {
+          "revision": "b2cbae452e948087a79a17ab79ac3296cc11b4f5",
+          "run_id": "rr-944aca89fba3b5331285",
+          "verdict": "SYMPTOM_PRESENT"
+        },
+        "candidate": [
+          {
+            "revision": "d5805fdaa73934b90f008d5a24abfa5622aabfb7",
+            "role": "CANDIDATE",
+            "run_id": "rr-095d80646fc7a80e5203",
+            "verdict": "SYMPTOM_ABSENT"
+          },
+          {
+            "revision": "d5805fdaa73934b90f008d5a24abfa5622aabfb7",
+            "role": "REGRESSION",
+            "run_id": "rr-2146be7c8f1b6a5988b5",
+            "verdict": "SYMPTOM_ABSENT"
+          }
+        ],
+        "contrast_seal": "fa1770eea21f1065049f3a740d3af9bf94876e674b382945d63e11685dbb5cf0",
+        "prevention": {
+          "log_sha256": "96fe637c51b1566355cadbb9678fdb0db7d6977e7b196b95a0377576de2c9fce",
+          "revision": "d5805fdaa73934b90f008d5a24abfa5622aabfb7",
+          "run_id": "rr-7777d29b91b2e51d3e20",
+          "verdict": "SYMPTOM_ABSENT"
+        },
+        "reproducer": "RPR-547"
+      },
+      "LCAPA-548": {
+        "baseline": {
+          "revision": "b2cbae452e948087a79a17ab79ac3296cc11b4f5",
+          "run_id": "rr-9001e3560aa60504943a",
+          "verdict": "SYMPTOM_PRESENT"
+        },
+        "candidate": [
+          {
+            "revision": "d5805fdaa73934b90f008d5a24abfa5622aabfb7",
+            "role": "CANDIDATE",
+            "run_id": "rr-71ca72731de48de3d0c8",
+            "verdict": "SYMPTOM_ABSENT"
+          },
+          {
+            "revision": "d5805fdaa73934b90f008d5a24abfa5622aabfb7",
+            "role": "REGRESSION",
+            "run_id": "rr-66f608fcd891143deb0e",
+            "verdict": "SYMPTOM_ABSENT"
+          }
+        ],
+        "contrast_seal": "5b70a749f73a8b0c663c823409700239e5aa91f413c976aa1f60755ae920a15e",
+        "prevention": {
+          "log_sha256": "96fe637c51b1566355cadbb9678fdb0db7d6977e7b196b95a0377576de2c9fce",
+          "revision": "d5805fdaa73934b90f008d5a24abfa5622aabfb7",
+          "run_id": "rr-cf51bb8eb91b2f71cdff",
+          "verdict": "SYMPTOM_ABSENT"
+        },
+        "reproducer": "RPR-548"
+      }
+    },
+    "decision": "ELIGIBLE_FOR_OFFLINE_REVIEW",
+    "decision_id": "lpd-f6443ead20399a031953",
+    "decision_utc": "2026-12-22T01:44:41.944595Z",
+    "hard_gates": [
+      {
+        "name": "protected_files",
+        "reason_code": null,
+        "result": "PASS"
+      },
+      {
+        "name": "policy_integrity",
+        "reason_code": null,
+        "result": "PASS"
+      },
+      {
+        "name": "review",
+        "reason_code": null,
+        "result": "PASS"
+      },
+      {
+        "name": "contrast",
+        "reason_code": null,
+        "result": "PASS"
+      },
+      {
+        "name": "prevention",
+        "reason_code": null,
+        "result": "PASS"
+      }
+    ],
+    "manifest_count": 324,
+    "manifest_sha256": "cbc234ec19a7b3a4f248c6de369fdcb5b6cbdc63e30c485cb68076a449b38aa2",
+    "native_comparison": {
+      "acceptance_policy": "2ad04f0a0a322283eb647ff3dae0a91e131e4671777e88097bb432ffa213ec0a",
+      "baseline_evidence": "67cf4cc89a5861f17d9568cddcf598de69472c2119418599cdf635208eafa0e4",
+      "baseline_order": "WO-F014-SWE3-TIMM-20261211-31",
+      "candidate_evidence": "a72521fa9c8f2de85da3feb078cf6b3539485225ae3cb38b37400fac9abd107f",
+      "candidate_order": "WO-F014-SWE3-TIMM-20261211-32",
+      "candidate_runtime": "03ccd9675e815af4a68aff61b1d554a2ed592c41b63f71bfd29b5fcc398e87a7",
+      "experiment": "4d3f06c9ed03b01f6223f7bb4404e2497113861524d19b6afe89cdc294c3f280",
+      "measures": [
+        {
+          "baseline": 0,
+          "better": "higher",
+          "candidate": 4,
+          "minimum_improvement": 1,
+          "name": "qualified-correction-reproducers-resolving-observed-symptoms",
+          "objective": "quality",
+          "unit": "cases"
+        },
+        {
+          "baseline": 2,
+          "better": "lower",
+          "candidate": 1,
+          "minimum_improvement": 1,
+          "name": "integrated-reviews-for-two-verified-fixture-closures",
+          "objective": "speed",
+          "unit": "reviews"
+        }
+      ],
+      "paired_inputs": "017c9059a63c7db786638404d3425268902362e46481d58e1c01f0ad6f494327",
+      "paired_items": 4,
+      "schema": "forge-c/improvement-comparison/1",
+      "scope": "paired-replay",
+      "sha256": "b8aaed399a44fadc2dca2759dada7ccac5e4adeb37c9d0cf14f72de63c5434e0"
+    },
+    "prevention_receipt_count": 324,
+    "prevention_symptom_absent_count": 324
+  },
+  "runtime": {
+    "audit_sha256": "d6299866d6c6bf1126c98ea2ccf72cb73e46dfedd62414301709bccd58a99eff",
+    "changed_file_sha256": {
+      "factory/python/forge_factory/lrtx/swe3_batch_rework.py": "2648b682e14dda1437b8d1c81553b5bb8bf108ada6c24309c99b116d2c353b21",
+      "factory/python/forge_factory/lrtx/swe3_design.py": "3e53a9b36591f2509ce4a1cc96341edf4de30aa34686b4b3ac51fd3cb424b609",
+      "factory/python/forge_factory/lrtx/swe3_disposition.py": "372d2498fa2d6279ac5442117519378f62a078e69c4baff077b5da220b62c1d0",
+      "factory/python/forge_factory/lrtx/swe3_latent_findings.py": "359e9fc156471ad81a6f2b5a23355d28bf9dad1eb9e7e494c718395660ac6498",
+      "factory/python/forge_factory/lrtx/swe3_order.py": "5a6e2d099d0cceda6207eb6a151c13aea98323a60b5a5d80fc4c08bd46cb049d",
+      "factory/python/forge_factory/lrtx/swe3_review.py": "25054ef4a5f8e20493589fe0883fbc67e2dc78dad7b7b00d9828150dec2c2e36",
+      "factory/python/forge_factory/lrtx/swe3_rework.py": "2a9074f961801224794f8ece598d49c4317a666c3e7b64817f9da4fde08a37a2",
+      "factory/python/forge_factory/lrtx/swe3_tasks.py": "d2e8076693df7f2c36f0deac50649b2eaa4fd2e2ec6a767a24757105ee4efeed",
+      "factory/python/forge_factory/workorder.py": "5c2e698f018c1f5f0ae186bc0cbc99659f66986906ccd65e5e1ebbe26cb2dc45",
+      "factory/python/tests/test_swe3_batch_rework.py": "8872b6b6bfacf2d5352772ee6d2478acb08a721edee9a61a9fa3993be49299f4",
+      "factory/python/tests/test_swe3_contract_descriptions.py": "f151c8fd513d84d1b614ebb2edda2e202b4b33f116dde1af213fe57f58716af6",
+      "factory/python/tests/test_swe3_latent_findings.py": "67113b4b8da413e6c62048ef311445a631ac544fa3a937522955d5b30da495c1",
+      "factory/python/tests/test_swe3_review_duplicate.py": "3b6b18f06ea44c7470746605da2f12e6dc58aa631a0cfb73fef5502d27140b2d"
+    },
+    "installed_manifest_pointer_sha256": "4c16f65000677f31d70e2c910ca9ba9dce5e9b743ffe74b928c9eb4213fddb3f",
+    "module_specializations": [],
+    "overlay_sha256": "03ccd9675e815af4a68aff61b1d554a2ed592c41b63f71bfd29b5fcc398e87a7",
+    "previous_source": "source-6f49659fad3fa975",
+    "selection_file_sha256": "ff12e117a803c74ff6fa2b89d18c14051eaa56685524e5947bdf1f870c9adcd5",
+    "source": "source-03ccd9675e815af4"
+  },
+  "schema": "forge-c/external-swe3-rework-review-evidence/1",
+  "successor": {
+    "batch_rework_version": 1,
+    "model_task_visits": 0,
+    "native_run_status": "running",
+    "order_sha256": "b920dbc7f19f858e3081f39538d2aa12e2e53402a851d5ee12f7d1952909ac86",
+    "predecessor": "WO-F014-SWE3-TIMM-20261211-31",
+    "scope_count": 228,
+    "selected_floor_cells": {
+      "decomposition": {
+        "at": "2026-12-22T06:24:16.880959Z",
+        "completed": 20,
+        "phase": "SWE.3",
+        "stage": "decomposition",
+        "state": "STAGE_COMPLETE",
+        "total": 20,
+        "work_order": "WO-F014-SWE3-TIMM-20261211-32"
+      },
+      "detailed_design": {
+        "at": "2026-12-22T06:30:17.833358Z",
+        "completed": 224,
+        "operation": "LL_TIM_IsEnabledDMAReq_UPDATE",
+        "phase": "SWE.3",
+        "stage": "detailed_design",
+        "state": "RUNNING",
+        "total": 228,
+        "unit": "SWU-LL-14",
+        "work_order": "WO-F014-SWE3-TIMM-20261211-32"
+      },
+      "dynamic_design": {
+        "approved": 30,
+        "at": "2026-12-22T06:29:51.572769Z",
+        "completed": 30,
+        "findings": 0,
+        "phase": "SWE.3",
+        "stage": "dynamic_design",
+        "state": "RUNNING",
+        "total": 37,
+        "unit": "SWU-LL-13",
+        "work_order": "WO-F014-SWE3-TIMM-20261211-32"
+      },
+      "intake": {
+        "at": "2026-12-22T06:24:16.293148Z",
+        "completed": 45,
+        "phase": "SWE.3",
+        "stage": "intake",
+        "state": "STAGE_COMPLETE",
+        "total": 45,
+        "work_order": "WO-F014-SWE3-TIMM-20261211-32"
+      },
+      "specification": {
+        "approved": 1601,
+        "at": "2026-12-22T06:30:24.825740Z",
+        "authored": 1904,
+        "completed": 1904,
+        "findings": 519,
+        "operation": "LL_TIM_IsEnabledDMAReq_TRIG",
+        "phase": "SWE.3",
+        "reviewed": 1904,
+        "stage": "specification",
+        "state": "RUNNING",
+        "total": 1904,
+        "unit": "SWU-LL-14",
+        "work_order": "WO-F014-SWE3-TIMM-20261211-32"
+      },
+      "static_design": {
+        "approved": 13,
+        "at": "2026-12-22T06:29:50.609732Z",
+        "completed": 13,
+        "findings": 0,
+        "phase": "SWE.3",
+        "stage": "static_design",
+        "state": "RUNNING",
+        "total": 22,
+        "unit": "SWU-LL-13",
+        "view": "static",
+        "work_order": "WO-F014-SWE3-TIMM-20261211-32"
+      }
+    },
+    "status": {
+      "approved": 1601,
+      "at": "2026-12-22T06:30:24.825740Z",
+      "authored": 1904,
+      "completed": 1904,
+      "findings": 519,
+      "operation": "LL_TIM_IsEnabledDMAReq_TRIG",
+      "phase": "SWE.3",
+      "reviewed": 1904,
+      "stage": "specification",
+      "state": "RUNNING",
+      "total": 1904,
+      "unit": "SWU-LL-14",
+      "work_order": "WO-F014-SWE3-TIMM-20261211-32"
+    },
+    "successor_imports": 21,
+    "total_operations": 228,
+    "work_order": "WO-F014-SWE3-TIMM-20261211-32"
+  }
+}
