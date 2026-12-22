@@ -11,3 +11,33 @@ Owner decision, 2026-12-22: remove the mandatory two-hour latency baseline colle
 - The new private R5 campaign was active at 15:29 UTC. The first observation at 15:29:57 UTC used the current active production TIM order and immediately found a baselined task kind with no latency-related pause. The prior hard production-unavailability pause retains its thirty-minute native quiet interval. At activation the GPU production run remained active and its configuration and services were untouched. At 15:59:58 UTC, the native quiet interval ended and the replay resumed (1801.7 seconds). The current production monitor found ten recent notes, no latency-related pause, and the M0 receipt inventory reached 38 by 16:00:47 UTC.
 
 The root-specific approval, exact receipt inventories and raw monitoring evidence remain in the operator's private evidence root. No completed matched experiment, performance improvement, production canary or promotion is established by these observations. PR #59 remains draft pending the actual reproducible experiment outcome and final qualification.
+
+
+## Live private qualification, 19:10 UTC
+
+The original 140-case population remained bound to the private R5 campaign.
+M0 completed at 16:06:12 UTC and the population seal completed at 16:09:12 UTC.
+Native Stage A then started its registered control repeats. Six of twelve
+control requests were quiescent at the 19:00 UTC observation, with the seventh
+in flight. Each completed request reported finish_reason=stop.
+
+| Control pair | Input tokens per request | Output tokens, repeat 1 / 2 | Wall seconds, repeat 1 / 2 |
+| --- | ---: | ---: | ---: |
+| 1 | 3,971 | 13,253 / 13,417 | 1,439.239 / 1,476.303 |
+| 2 | 5,837 | 13,799 / 13,179 | 1,684.792 / 1,702.126 |
+| 3 | 7,396 | 13,429 / 13,867 | 1,671.112 / 1,749.105 |
+
+The quiescent native receipt inventory is the source of these aggregate timing
+and token observations. The private root retains the original sealed receipts.
+The production monitor's sample at 19:00:48 UTC confirmed the current active
+production work order, 61 recent notes, no pacing pause and zero high/max
+memory events. Both the native driver and Stage A service were independently
+observed live. The mandatory two-hour idle baseline collection no longer
+delays the private campaign. No production GPU configuration or service was
+changed.
+
+Stage A controls establish measured baseline behavior for the registered
+sample. Actual candidate-arm comparisons, independent quality adjudication
+and final CRE result settlement remain pending. No efficacy or promotion
+decision is asserted. The private experimental data and raw outputs remain
+in their original custody.
