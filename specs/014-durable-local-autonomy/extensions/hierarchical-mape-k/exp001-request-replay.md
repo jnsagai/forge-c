@@ -929,3 +929,7 @@ The owner directed removal of the mandatory two-hour successor latency collectio
 ### Historical M0 recovery
 
 Retrospective recovery may use the original sealed operation-contract checkpoint when the historical grouped or standalone checkpoint envelope can be verified against its bound order, unit, operation and receipt. Preserve original source, design, capture, registration and scoring bindings. The exact previously reviewed M0 inventory for an interrupted attempt may be imported into a newly authorized private root only after verifying the original item and outcome digests, frozen population, runtime, interpreter, semantic profile and source/stub identities. The new stage must complete natively with its own code and receipts. Prior outcomes, pacing history, lifetime facts and confinement violations remain separate custody evidence. The recovery grants no experiment result, Inspector approval or GPU promotion.
+
+## Stage B amendment (2026-12-23)
+
+The owner allowed a shorter experiment. For one named private root, stage B sends the Author replies of 16 nested cases first and stops for futility if a 10% token saving is not shown. Otherwise the registered 24-case stage B runs unchanged. The rule, its disclosures and its limits are in [exp001-stage-b-amendment.md](exp001-stage-b-amendment.md).

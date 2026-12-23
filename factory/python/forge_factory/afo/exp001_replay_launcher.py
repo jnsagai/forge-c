@@ -67,6 +67,19 @@ def preconditions(root: Path, code: Path, *, base: Path = QUALIFICATION_BASE, pr
     return {"runtime_sha256": hashlib.sha256(copied).hexdigest(), "code_commit": commit}
 
 
+def bind_code(root: Path, stage: str, commit: str) -> None:
+    """B3: R_code for the driver's `_checkout`, the same commit for every lifetime of this root. The approved stage B
+    amendment is the one exception: `run/code.json` keeps the original commit and the amendment receipt names the
+    second one, which may run stage B and the result only."""
+    from .exp001_replay import AMENDED_STAGES, approved_stage_b_amendment
+
+    amendment = approved_stage_b_amendment(root)
+    if amendment is None:
+        immutable_json(root / "run/code.json", {"commit": commit})
+    elif stage not in AMENDED_STAGES or commit != amendment["r_code"]:
+        raise Refused("STAGE_B_AMENDMENT_VENUE_INVALID")
+
+
 def environment(root: Path, code: Path, profile: dict) -> dict:
     """Step 2: the explicit environment; nothing else is inherited."""
     managed = profile.get("managed_compute") or {}
@@ -248,8 +261,7 @@ def launch(root: Path, code: Path, stage: str, profile: dict, *, prim: Primitive
     checked = preconditions(root, code, base=base, production=production,
                                    runtime_source=runtime_source)
     runtime_sha256 = checked["runtime_sha256"]
-    # B3: R_code for the driver's `_checkout`; the same commit for every lifetime of this root
-    immutable_json(root / "run/code.json", {"commit": checked["code_commit"]})
+    bind_code(root, stage, checked["code_commit"])
     managed = profile.get("managed_compute") or {}
     if any(managed.get(key) != value for key, value in PROFILE_KEYS.items()):
         raise Refused("REPLAY_PROFILE_KEYS_INVALID")
@@ -341,6 +353,9 @@ def launch_recorded(root: Path, code: Path, stage: str, profile: dict, **kwargs)
     checked = preconditions(root, code, base=kwargs.get("base", QUALIFICATION_BASE),
                             production=kwargs.get("production", PRODUCTION_ROOT),
                             runtime_source=kwargs.get("runtime_source", RUNTIME_SOURCE))
+    from .exp001_replay import approved_stage_b_amendment
+    if approved_stage_b_amendment(root) is not None:
+        bind_code(root, stage, checked["code_commit"])  # nor an outcome of a commit the amendment does not name
     directory = root / "run/stage-outcomes"
     directory.mkdir(mode=0o700, exist_ok=True)
     lock = os.open(root / "run/stage-outcomes.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)

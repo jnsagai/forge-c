@@ -64,6 +64,7 @@ CPU_SET = "4-23"
 MEMORY_HIGH, MEMORY_MAX = "84G", "92G"
 MAX_LIFETIMES = 8
 B_SIZE, A_SIZE, EXTRA_SIZE, A_MIN = 24, 6, 8, 4
+PHASE1_SIZE = 16  # stage B amendment (exp001-stage-b-amendment.md): Author-first phase, nested in B24
 NONCE_TAG = b"forge-c/exp001-replay-nonce/1\x00"
 TERCILES = ("T1", "T2", "T3")
 MAX_CAPTURE = 4 * 1024 * 1024
@@ -106,6 +107,9 @@ def driver_checkout(root: Path, checkout=None) -> str:
     commit = record.get("commit") if isinstance(record, dict) else None
     if not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{40}", commit):
         raise Refused("REPLAY_CODE_RECORD_INVALID")
+    amendment = approved_stage_b_amendment(root)
+    if amendment is not None:
+        commit = amendment["r_code"]
     (checkout or ppl._checkout)(ppl.REPO_ROOT, commit)
     return commit
 
@@ -843,22 +847,23 @@ def _hamilton(total: int, weights: dict[str, int], caps: dict[str, int]) -> dict
     return share
 
 
-def allocate(items: list[dict]) -> dict:
+def allocate(items: list[dict], size: int = B_SIZE) -> dict:
     """B24, then A6 (at least 4 or STAGE_A_REDUCED), then the B32 extras (EXP-D23). `items` carry `rank` and
-    `stratum`. Raises NOT_FEASIBLE_ON_REPLAY below 24 eligible items (EXP-D17)."""
-    if len(items) < B_SIZE:
+    `stratum`. Raises NOT_FEASIBLE_ON_REPLAY below 24 eligible items (EXP-D17). `size` differs from B_SIZE only
+    for `phase1_selection`, which uses the first set alone."""
+    if len(items) < size:
         raise Refused("NOT_FEASIBLE_ON_REPLAY", f"eligible={len(items)}")
     by = {}
     for item in sorted(items, key=lambda item: item["rank"]):
         by.setdefault(item["stratum"], []).append(item["capture_sha256"])
     strata = sorted(by)
-    if len(strata) > B_SIZE:
+    if len(strata) > size:
         raise Refused("TOO_MANY_STRATA")
-    size = {key: len(by[key]) for key in strata}
-    first = _hamilton(B_SIZE - len(strata), {key: size[key] - 1 for key in strata},
-                      {key: size[key] - 1 for key in strata})
+    count = {key: len(by[key]) for key in strata}
+    first = _hamilton(size - len(strata), {key: count[key] - 1 for key in strata},
+                      {key: count[key] - 1 for key in strata})
     b24_n = {key: 1 + first[key] for key in strata}
-    left = {key: size[key] - b24_n[key] for key in strata}
+    left = {key: count[key] - b24_n[key] for key in strata}
     a6_n = _hamilton(min(A_SIZE, sum(left.values())), left, left)
     left2 = {key: left[key] - a6_n[key] for key in strata}
     extra_n = _hamilton(min(EXTRA_SIZE, sum(left2.values())), left2, left2)
@@ -2159,6 +2164,66 @@ def approved_latency_exception(root: Path) -> str | None:
         return digest(receipt)
     except (OSError, KeyError, TypeError, ValueError, UnicodeError) as exc:
         raise Refused("LATENCY_EXCEPTION_INVALID", type(exc).__name__) from None
+
+
+STAGE_B_AMENDMENT_DECISION = (Path(__file__).resolve().parents[4] /
+                              "evidence/egm-hierarchical-mape-k/exp001-replay/stage-b-amendment-20261223.json")
+STAGE_B_AMENDMENT_PROTOCOL = "specs/014-durable-local-autonomy/extensions/hierarchical-mape-k/exp001-stage-b-amendment.md"
+STAGE_B_AMENDMENT_SCHEMA = "forge-c/exp001-stage-b-amendment/1"
+STAGE_B_AMENDMENT_SCOPE = "EXP001_STAGE_B_AUTHORS_FIRST_FUTILITY_ONLY"
+AMENDED_STAGES = ("stage-b", "result")
+
+
+def approved_stage_b_amendment(root: Path) -> dict | None:
+    """The owner-authorized stage B shortening, bound like the latency exception: a decision committed in the exact
+    private revision plus one receipt in the private root. It is the only record that lets a root whose
+    `run/code.json` names `prior_code` continue on a second commit, and only for stage B and the result. Without the
+    decision, or for any other root, it returns None and the registered protocol is unchanged."""
+    root = Path(root)
+    receipt_path, decision_path = root / "run/stage-b-amendment.json", STAGE_B_AMENDMENT_DECISION
+    if not os.path.lexists(decision_path):
+        if os.path.lexists(receipt_path):
+            raise Refused("STAGE_B_AMENDMENT_INVALID", "decision absent")
+        return None
+
+    def need(ok, what):
+        if not ok:
+            raise Refused("STAGE_B_AMENDMENT_INVALID", what)
+
+    try:
+        raw = _read_production(decision_path)
+        decision = json.loads(raw)
+        need(canonical(decision) == raw and set(decision) == {"schema", "root", "owner_approval_ref", "decision",
+             "prior_code", "manifest_sha256", "registration_sha256", "protocol_sha256", "phase1", "futility", "scope"}, "keys")
+        if decision["root"] != str(root):
+            need(not os.path.lexists(receipt_path), "receipt in another root")
+            return None
+        code_root = decision_path.parents[3]
+        need(decision["schema"] == STAGE_B_AMENDMENT_SCHEMA and decision["scope"] == STAGE_B_AMENDMENT_SCOPE
+             and isinstance(decision["owner_approval_ref"], str) and decision["owner_approval_ref"]
+             and isinstance(decision["decision"], str) and decision["decision"], "decision")
+        need(_HEX40.fullmatch(decision["prior_code"]) and all(
+            _HEX64.fullmatch(decision[key]) for key in ("manifest_sha256", "registration_sha256", "protocol_sha256")), "digests")
+        need(decision["futility"] == {"endpoint": "E-T", "continue_if_upper_below": LN_BETTER}, "futility rule")
+        need(isinstance(decision["phase1"], list) and len(set(decision["phase1"])) == len(decision["phase1"]) == PHASE1_SIZE,
+             "phase 1")
+        need(root.resolve(strict=True) == root and stat.S_IMODE(root.stat().st_mode) == 0o700 and code_root == root / "code"
+             and decision_path.resolve(strict=True) == decision_path
+             and (root / "run").resolve(strict=True) == root / "run", "venue")
+        need(sha256_file(code_root / STAGE_B_AMENDMENT_PROTOCOL) == decision["protocol_sha256"], "protocol")
+        need(sha256_file(root / "run/retrospective-registration.json") == decision["registration_sha256"], "registration")
+        receipt = immutable_record(receipt_path)
+        need(set(receipt) == {"schema", "root", "prior_code", "r_code", "decision_sha256"}
+             and receipt["schema"] == STAGE_B_AMENDMENT_SCHEMA and receipt["root"] == str(root)
+             and receipt["prior_code"] == decision["prior_code"] == immutable_record(root / "run/code.json").get("commit")
+             and receipt["decision_sha256"] == hashlib.sha256(raw).hexdigest()
+             and _HEX40.fullmatch(receipt["r_code"]) and receipt["r_code"] != receipt["prior_code"], "receipt")
+    except Refused:
+        raise
+    except (OSError, KeyError, TypeError, ValueError, UnicodeError) as exc:
+        raise Refused("STAGE_B_AMENDMENT_INVALID", type(exc).__name__) from None
+    return {**decision, "r_code": receipt["r_code"], "receipt_sha256": digest(receipt),
+            "decision_sha256": receipt["decision_sha256"]}
 
 
 class RetireLifetime(Exception):
@@ -5207,11 +5272,150 @@ def stage_b_selection(manifest: dict, stage_a: dict) -> list[str]:
     return list(selected)
 
 
-async def stage_b_execute(ctx: SendContext, pacer: Pacer, manifest: dict, stage_a: dict, scorer: ReplayScorer) -> dict:
-    """Each selected case gets both Authors, then eligible independent Inspector calls in the seeded order."""
+PHASE1_SCHEMA = "forge-c/exp001-replay-stage-b-phase1/1"
+FUTILITY_SCHEMA = "forge-c/exp001-replay-stage-b-futility/1"
+PHASE1_CONTINUE, FUTILITY_STOP = "CONTINUE", "FUTILITY_STOP"
+
+
+def phase1_selection(manifest: dict) -> list[str]:
+    """The sealed rank and stratum allocation of B24 at size 16, in B24 order. It reads no reply, score or count."""
+    seed = bytes.fromhex(manifest["nonce"])
+    chosen = set(allocate([{"capture_sha256": row["capture_sha256"], "stratum": row["stratum"],
+                            "rank": rank_key(seed, row["capture_sha256"])}
+                           for row in manifest["population"] if row.get("code") == "ELIGIBLE"], PHASE1_SIZE)["B24"])
+    if not chosen <= set(manifest["B24"]) or chosen & set(manifest["A6"]):
+        raise Refused("STAGE_B_AMENDMENT_INVALID", "phase 1 not nested in B24")
+    return [item for item in manifest["B24"] if item in chosen]
+
+
+def phase1_plan(manifest: dict, manifest_sha: str, stage_a: dict, amendment: dict) -> list[str]:
+    selected = phase1_selection(manifest)
+    if amendment["manifest_sha256"] != manifest_sha or amendment["phase1"] != selected:
+        raise Refused("STAGE_B_AMENDMENT_INVALID", "selection")
+    if stage_a.get("status") != "READY" or stage_b_selection(manifest, stage_a) != manifest["B24"]:
+        raise Refused("STAGE_B_AMENDMENT_INVALID", "stage A selection")
+    return selected
+
+
+def author_token_interval(items: dict, selected: list[str]) -> dict | None:
+    """E-T exactly as `summarize_experiment` computes it, in the same order: pairs whose two Author replies both
+    ended with `stop`."""
+    ratios = []
+    for item in selected:
+        control, variant = (items[item][arm]["author"] for arm in ("control", "variant"))
+        if any(author["state"] != "QUIESCENT" for author in (control, variant)):
+            continue
+        if any(type(author.get("output_tokens")) is not int or author["output_tokens"] <= 0 for author in (control, variant)):
+            raise Refused("PHASE1_ACCOUNTING_INCOMPLETE")
+        if control["finish_reason"] == variant["finish_reason"] == "stop":
+            ratios.append(math.log(variant["output_tokens"] / control["output_tokens"]))
+    return t_interval(ratios) if len(ratios) >= 2 else None
+
+
+def phase1_decision(et: dict | None) -> str:
+    """Stop unless the saving is shown: only an upper bound strictly below ln 0.90 continues. The return value is
+    never an experiment decision."""
+    return PHASE1_CONTINUE if et is not None and et["upper"] < LN_BETTER else FUTILITY_STOP
+
+
+async def screen_arm(scorer: ReplayScorer, item: str, arm: str, author: dict) -> dict:
+    """The deterministic gate G alone. No model is called."""
+    out = {"author": author, "g": None, "g_issues": [], "render_rate": None, "code": None}
+    if author["state"] != "QUIESCENT":
+        return {**out, "code": author.get("code")}
+    try:
+        scored = await asyncio.to_thread(scorer.author, item, arm, author)
+    except Refused as exc:
+        if exc.code not in ("RECONSTRUCTION_FAILED", "BUNDLE_UNREBUILDABLE"):
+            raise
+        return {**out, "code": "RECONSTRUCTION_FAILED"}
+    return {**out, **{key: scored[key] for key in ("g", "g_issues", "render_rate")}}
+
+
+def settle_interrupted_attempts(ledger: Ledger, manifest: dict, lifetime: int) -> None:
+    """The section 4 resume rules for every stage B attempt an earlier lifetime left open, Inspector included: a
+    futility stop never revisits those arms, and complete accounting needs their terminal state."""
+    for item in manifest["B24"]:
+        for arm in ("control", "variant"):
+            for role in ("author", "inspector"):
+                if ledger.files(item, arm, role):
+                    checked_role_attempts(ledger, item, arm, role, allow_pending=True, current_lifetime=lifetime)
+                    resume(ledger, item, arm, role, lifetime)
+
+
+async def stage_b_phase1(ctx: SendContext, pacer: Pacer, manifest: dict, stage_a: dict, scorer: ReplayScorer,
+                         amendment: dict) -> dict:
+    """Both Authors of the 16 nested cases and G, then the futility rule. No Inspector request is sent."""
+    selected = phase1_plan(manifest, ctx.manifest_sha256, stage_a, amendment)
+    settle_interrupted_attempts(Ledger(ctx.root), manifest, ctx.lifetime)
+    published = ctx.root / "result/stage-b-phase1.json"
+    if published.is_file():
+        finish_publication(published)
+        return verify_phase1(ctx.root, manifest, ctx.manifest_sha256, stage_a, amendment)
+    items = {}
+    for item in selected:
+        first = manifest["items"][item]["arm_first"]
+        if first not in ("control", "variant"):
+            raise Refused("STAGE_B_SELECTION_INVALID", "arm order")
+        order = (first, "variant" if first == "control" else "control")
+        authors = {}
+        for arm in order:
+            authors[arm] = await execute_role(ctx, pacer, item=item, arm=arm, role="author", **author_bindings(manifest, item, arm))
+        items[item] = {arm: await screen_arm(scorer, item, arm, authors[arm]) for arm in order}
+    et = author_token_interval(items, selected)
+    record = {"schema": PHASE1_SCHEMA, "manifest_sha256": ctx.manifest_sha256, "stage_a_sha256": digest(stage_a),
+              "amendment_sha256": amendment["receipt_sha256"], "selected": selected, "items": items, "et": et,
+              "continue_if_upper_below": LN_BETTER, "outcome": phase1_decision(et)}
+    immutable_json(published, record)
+    return record
+
+
+def finish_publication(path: Path) -> None:
+    """The writer was cut after it linked the complete, synced record and before it removed its temporary name."""
+    if unfinished_publication(path):
+        for temporary in path.parent.glob(".publish-*"):
+            if temporary.lstat().st_ino == path.lstat().st_ino:
+                temporary.unlink()
+
+
+def verify_phase1(root: Path, manifest: dict, manifest_sha: str, stage_a: dict, amendment: dict) -> dict:
+    """Recompute the futility outcome from the ledger; the record cannot select the path by itself."""
+    if unfinished_publication(root / "result/stage-b-phase1.json"):
+        raise Refused("LEDGER_INCOMPLETE", "phase 1 publication")
+    record = immutable_record(root / "result/stage-b-phase1.json", SCORER_FILE_LIMIT)
+    selected = phase1_plan(manifest, manifest_sha, stage_a, amendment)
+    if set(record.get("items", {})) != set(selected) or any(
+            set(arms) != {"control", "variant"} for arms in record["items"].values()):
+        raise Refused("STAGE_B_PHASE1_CHANGED", "inventory")
+    for item, arms in record["items"].items():
+        for arm, row in arms.items():
+            if row.get("author") != terminal_role(root, item, arm, "author", **author_bindings(manifest, item, arm)):
+                raise Refused("STAGE_B_PHASE1_CHANGED", "author outcome")
+    et = author_token_interval(record["items"], selected)
+    expected = {"schema": PHASE1_SCHEMA, "manifest_sha256": manifest_sha, "stage_a_sha256": digest(stage_a),
+                "amendment_sha256": amendment["receipt_sha256"], "selected": selected, "items": record["items"], "et": et,
+                "continue_if_upper_below": LN_BETTER, "outcome": phase1_decision(et)}
+    if record != expected:
+        raise Refused("STAGE_B_PHASE1_CHANGED", "decision")
+    return record
+
+
+def futility_record(phase1: dict) -> dict:
+    return {"schema": FUTILITY_SCHEMA, "status": FUTILITY_STOP, "manifest_sha256": phase1["manifest_sha256"],
+            "stage_a_sha256": phase1["stage_a_sha256"], "phase1_sha256": digest(phase1), "selected": phase1["selected"]}
+
+
+async def stage_b_execute(ctx: SendContext, pacer: Pacer, manifest: dict, stage_a: dict, scorer: ReplayScorer,
+                          amendment: dict | None = None) -> dict:
+    """Each selected case gets both Authors, then eligible independent Inspector calls in the seeded order. Under the
+    stage B amendment, phase 1 runs first and only its CONTINUE outcome reaches this registered loop."""
     if _STAGE_ACTIVE and not isinstance(scorer, ReplayScorer):
         raise Refused("REPLAY_INJECTION_REFUSED", "scorer")
     selected = stage_b_selection(manifest, stage_a)
+    if amendment is not None:
+        phase1 = await stage_b_phase1(ctx, pacer, manifest, stage_a, scorer, amendment)
+        if phase1["outcome"] != PHASE1_CONTINUE:
+            return futility_record(phase1)
     results = {}
     for item in selected:
         first = manifest["items"][item]["arm_first"]
@@ -5246,6 +5450,9 @@ async def _stage_b_async(root: Path, k: int, config: dict) -> None:
         immutable_json(root / "result/stage-b.json", {"schema": "forge-c/exp001-replay-stage-b/1", "status": "NOT_RUN",
                        "manifest_sha256": manifest_sha, "stage_a_sha256": digest(stage_a), "selected": [], "items": {}})
         return
+    amendment = approved_stage_b_amendment(root)
+    if amendment is not None:
+        phase1_plan(manifest, manifest_sha, stage_a, amendment)
     authority_check(root, manifest_sha)
     interpreters = bind_replay_interpreters(root, config["rp_py"], initial=k == 1)
     immutable_json(root / "run/interpreter-lifetimes" / f"{k}.json",
@@ -5275,7 +5482,7 @@ async def _stage_b_async(root: Path, k: int, config: dict) -> None:
                 await asyncio.to_thread(pacer.wait)
                 ctx = SendContext(root=root, workers=workers, client=clients, manifest_sha256=manifest_sha,
                                   lifetime=k, current_instance=workers._require_instance, guard=guard)
-                result = await stage_b_execute(ctx, pacer, manifest, stage_a, scorer)
+                result = await stage_b_execute(ctx, pacer, manifest, stage_a, scorer, amendment)
                 done.set()
                 await sampler
                 if pacer.sample_error is not None:
@@ -5407,9 +5614,17 @@ def verify_arm_score(root: Path, manifest: dict, manifest_sha: str, item: str, a
     return score
 
 
-def verify_stage_b_result(root: Path, manifest: dict, manifest_sha: str, stage_a: dict) -> dict:
+def verify_stage_b_result(root: Path, manifest: dict, manifest_sha: str, stage_a: dict,
+                          amendment: dict | None = None) -> dict:
     stage_b = immutable_record(root / "result/stage-b.json", SCORER_FILE_LIMIT)
     selected = stage_b_selection(manifest, stage_a)
+    phase1 = None
+    if amendment is not None:
+        phase1 = verify_phase1(root, manifest, manifest_sha, stage_a, amendment)
+        if phase1["outcome"] != PHASE1_CONTINUE:
+            if stage_b != futility_record(phase1):
+                raise Refused("STAGE_B_RESULT_CHANGED", "futility stop")
+            return stage_b
     if (stage_b.get("schema") != "forge-c/exp001-replay-stage-b/1" or stage_b.get("manifest_sha256") != manifest_sha
             or stage_b.get("stage_a_sha256") != digest(stage_a) or stage_b.get("selected") != selected
             or stage_b.get("status") != ("COMPLETE" if selected else "NOT_RUN")
@@ -5421,6 +5636,11 @@ def verify_stage_b_result(root: Path, manifest: dict, manifest_sha: str, stage_a
         for arm in ("control", "variant"):
             if verify_arm_score(root, manifest, manifest_sha, item, arm) != stage_b["items"][item][arm]:
                 raise Refused("STAGE_B_RESULT_CHANGED", "item score")
+            # Both read the same Author reply. G is not compared: it runs twice, does not enter the futility rule, and a
+            # harness failure in one run is a registered per-case outcome (`gate_differences` reports it).
+            if (phase1 is not None and item in phase1["items"]
+                    and phase1["items"][item][arm]["author"] != stage_b["items"][item][arm]["author"]):
+                raise Refused("STAGE_B_RESULT_CHANGED", "phase 1 author")
     return stage_b
 
 
@@ -5489,6 +5709,40 @@ def summarize_experiment(manifest: dict, stage_a: dict, selected: list[str], ite
             "control_truncation_b": control_truncation, "accepted_by_arm": accepted}
 
 
+def summarize_futility(root: Path, manifest: dict, manifest_sha: str, stage_a: dict, phase1: dict, *,
+                       ledger_complete: bool) -> dict:
+    """A futility stop. The decision is the constant below: `decide` is never consulted for it, so no phase 1 token
+    count, gate result or already recorded inspection can make it BETTER or WORSE."""
+    items, uninspected = {}, 0
+    for item in phase1["selected"]:
+        items[item] = {}
+        for arm in ("control", "variant"):
+            if (root / "scores" / item / f"{arm}.json").is_file():
+                items[item][arm] = verify_arm_score(root, manifest, manifest_sha, item, arm)
+            else:
+                row = phase1["items"][item][arm]
+                if row["g"] == "VALID":
+                    settled = {"accepted": None, "scored": False, "code": "INSPECTION_NOT_SCORED"}
+                else:  # settled without an Inspector, exactly as `score_arm` does
+                    settled = combine("REVISE" if row["g"] == "REVISE" else "UNSCORED", None, row["code"])
+                items[item][arm] = {**row, **settled}
+        uninspected += any(arm.get("code") == "INSPECTION_NOT_SCORED" for arm in items[item].values())
+    summary = summarize_experiment(manifest, stage_a, phase1["selected"], items, ledger_complete=ledger_complete)
+    keep = ("sampled", "scored_pairs", "reconstruction_failed_pairs", "ledger_complete", "et", "token_pairs", "ew",
+            "wall_pairs", "n_A", "a", "b", "c", "d", "truncation", "truncated_author_pairs", "control_truncation_b",
+            "accepted_by_arm")
+    if summary["ledger_complete"] and summary["et"] != phase1["et"]:
+        raise Refused("RESULT_ACCOUNTING_INVALID", "phase 1 interval")
+    outcome = {"decision": "INCONCLUSIVE", "rule": "1e"}
+    if summary["ledger_complete"]:
+        outcome = {"decision": "INCONCLUSIVE", "rule": "F1", "conclusion": "NO_DEMONSTRATED_EFFICIENCY_GAIN",
+                   "recommendation": "KEEP_CURRENT_INSTRUCTION"}
+    return {**{key: summary[key] for key in keep}, **outcome, "items": items, "acceptance": "DESCRIPTIVE_ONLY",
+            "not_assessed": ["2", "3-B1 non-inferiority", "3-B2"], "uninspected_pairs": uninspected,
+            "g_valid_by_arm": {arm: sum(row[arm]["g"] == "VALID" for row in phase1["items"].values())
+                               for arm in ("control", "variant")}}
+
+
 def replay_accounting(root: Path, manifest: dict, selected: list[str], *, census: list[dict] | None = None) -> dict:
     """Use the existing native accounting projection after strict immutable evidence validation."""
     from .native_experiment_accounting import _role_totals
@@ -5542,6 +5796,23 @@ RETROSPECTIVE_LIMITATIONS = [
 ]
 
 
+STAGE_B_AMENDMENT_LIMITATIONS = [
+    "Stage B was amended on 2026-12-23, after registration and after outcomes existed for the first two cases; the "
+    "interim look was not part of the registered protocol.",
+    "The interim rule can only stop. It adds no route to BETTER, and it lowers the chance of confirming a real saving.",
+    "A futility stop means that a 10% token saving was not demonstrated in 16 cases. It is not evidence that the two "
+    "instructions are equal in token use or in quality; acceptance was not assessed.",
+]
+
+
+def amendment_provenance(root: Path, amendment: dict, limitations: list[str]) -> dict:
+    published = root / "result/stage-b-phase1.json"
+    return {"limitations": [*limitations, *STAGE_B_AMENDMENT_LIMITATIONS], "stage_b_amendment": {
+        **{key: amendment[key] for key in ("receipt_sha256", "decision_sha256", "protocol_sha256", "prior_code", "r_code",
+                                           "phase1", "futility")},
+        "phase1_sha256": sha256_file(published) if published.is_file() else None}}
+
+
 def failure_provenance(root: Path) -> dict:
     record = {"schema": RESULT_SCHEMA}
     path = root / "run/retrospective-registration.json"
@@ -5559,6 +5830,12 @@ def failure_provenance(root: Path) -> dict:
             record["missing_prerequisite"] = "VALID_FROZEN_POPULATION"
     else:
         record["missing_prerequisite"] = "VALID_REGISTRATION_AND_FROZEN_POPULATION"
+    try:
+        amendment = approved_stage_b_amendment(root)
+    except Refused:
+        return {**record, "stage_b_amendment": "INVALID"}
+    if amendment is not None:
+        record.update(amendment_provenance(root, amendment, record.get("limitations", [])))
     return record
 
 
@@ -5568,7 +5845,7 @@ def terminal_launch_outcomes(root: Path) -> list[dict]:
         return []
     if directory.is_symlink() or not directory.is_dir():
         raise Refused("REPLAY_STAGE_OUTCOME_INCOMPLETE")
-    records = []
+    records, amendment = [], None
     for sequence, path in enumerate(sorted(directory.iterdir()), start=1):
         record = immutable_record(path)
         stage = record.get("stage")
@@ -5579,7 +5856,15 @@ def terminal_launch_outcomes(root: Path) -> list[dict]:
                 or any(not isinstance(record.get(key), str) or not _HEX64.fullmatch(record[key])
                        for key in ("runtime_sha256", "profile_sha256"))):
             raise Refused("REPLAY_STAGE_OUTCOME_INCOMPLETE")
-        if records and any(record[key] != records[0][key] for key in ("code_commit", "runtime_sha256", "profile_sha256")):
+        if records and any(record[key] != records[0][key] for key in ("runtime_sha256", "profile_sha256")):
+            raise Refused("REPLAY_STAGE_OUTCOME_CHANGED")
+        if records and record["code_commit"] != records[0]["code_commit"]:
+            # Only the approved stage B amendment continues a root on a second commit, never back again.
+            amendment = amendment or approved_stage_b_amendment(root)
+            if (amendment is None or stage not in AMENDED_STAGES
+                    or (records[0]["code_commit"], record["code_commit"]) != (amendment["prior_code"], amendment["r_code"])):
+                raise Refused("REPLAY_STAGE_OUTCOME_CHANGED")
+        elif amendment is not None:
             raise Refused("REPLAY_STAGE_OUTCOME_CHANGED")
         records.append(record)
     if records and _STAGE_ACTIVE:
@@ -5624,6 +5909,7 @@ def _result_stage(root: Path, lifetime: int | None) -> None:
                        "decision": "INCONCLUSIVE", "rule": "1e", "code": "RESULT_SAMPLE_MISSING", "launches": terminal})
         return
     manifest, manifest_sha = read_seal(root)
+    amendment, phase1 = approved_stage_b_amendment(root), None
     complete = True
     missing = []
     if (root / "result/stage-a.json").is_file() and not unfinished_publication(root / "result/stage-a.json"):
@@ -5646,13 +5932,17 @@ def _result_stage(root: Path, lifetime: int | None) -> None:
         try:
             if unfinished_publication(root / "result/stage-b.json"):
                 raise Refused("LEDGER_INCOMPLETE", "stage B publication")
-            stage_b = verify_stage_b_result(root, manifest, manifest_sha, stage_a)
+            stage_b = verify_stage_b_result(root, manifest, manifest_sha, stage_a, amendment)
+            if stage_b.get("status") == FUTILITY_STOP:
+                phase1 = verify_phase1(root, manifest, manifest_sha, stage_a, amendment)
         except Refused as exc:
             if exc.code != "LEDGER_INCOMPLETE":
                 raise
             complete = False
             missing.append("STAGE_B_LEDGER_INCOMPLETE")
-    if stage_b is not None:
+    if phase1 is not None:
+        items = {}  # `summarize_futility` builds them; the census and accounting still cover all of B24
+    elif stage_b is not None:
         items = stage_b["items"]
     elif selected:
         # A terminal launch failure preserves the measured outcomes, without treating incomplete cases as passing.
@@ -5706,7 +5996,11 @@ def _result_stage(root: Path, lifetime: int | None) -> None:
     accounting = replay_accounting(root, manifest, selected, census=census)
     complete = complete and not any(role["pending_attempts"] or role["effect_unproven"]
                                     for roles in accounting.values() for role in roles.values())
-    summary = summarize_experiment(manifest, stage_a, selected, items, ledger_complete=complete)
+    if phase1 is not None:
+        summary = summarize_futility(root, manifest, manifest_sha, stage_a, phase1, ledger_complete=complete)
+        items = summary.pop("items")
+    else:
+        summary = summarize_experiment(manifest, stage_a, selected, items, ledger_complete=complete)
     population = manifest["population"]
     exclusions = {}
     for row in population:
@@ -5718,7 +6012,8 @@ def _result_stage(root: Path, lifetime: int | None) -> None:
     efficiency = {}
     for arm in ("control", "variant"):
         roles = accounting[arm]
-        accepted = summary["accepted_by_arm"][arm]
+        # After a futility stop most cases were never inspected, so effort per accepted case has no meaning.
+        accepted = summary["accepted_by_arm"][arm] if phase1 is None else None
         charged = sum(row["charged_tokens"] for row in roles.values())
         reported = sum(row["reported_tokens"] for row in roles.values())
         elapsed = sum(row["known_elapsed_ms"] for row in roles.values())
@@ -5732,6 +6027,13 @@ def _result_stage(root: Path, lifetime: int | None) -> None:
         provenance = {"schema": RETROSPECTIVE_RESULT_SCHEMA, **{key: manifest[key] for key in (
             "mode", "historical_cutoffs", "registration_sha256", "registration_seal", "population_freeze_seal")},
                       "limitations": RETROSPECTIVE_LIMITATIONS}
+    if amendment is not None:
+        provenance.update(amendment_provenance(root, amendment, provenance.get("limitations", [])))
+        if stage_b is not None and phase1 is None:
+            screened = verify_phase1(root, manifest, manifest_sha, stage_a, amendment)["items"]
+            provenance["stage_b_amendment"]["gate_differences"] = [
+                f"{item}/{arm}" for item in screened for arm in ("control", "variant")
+                if any(screened[item][arm][key] != items[item][arm][key] for key in ("g", "g_issues"))]
     lifetimes = [immutable_record(path) for path in sorted((root / "ledger/lifetimes").glob("[0-9]*.json"), key=lambda p: int(p.stem))
                  if not unfinished_publication(path)]
     result = {**provenance, **summary, "status": "COMPLETE" if summary["ledger_complete"] else "INCOMPLETE",
