@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -48,27 +49,56 @@ def factory_revision(*, require_observed: bool = False) -> dict:
     }
 
 
+SOURCE_INDEX_LIMIT = 4 * 1024 * 1024  # a real index has a few hundred short rows
+
+
 def _sealed_source_index() -> dict | None:
     """Identity of an exported source tree: `source-<tag>` beside `overlay-<tag>.sha256`, where the tag starts the
     index's own digest. The index lists `<sha256>  <path>`. None when the tree has no such index."""
     match = re.fullmatch(r"source-([0-9a-f]{16})", REPO_ROOT.name)
+    if not match:
+        return None
     try:
-        raw = (REPO_ROOT.parent / f"overlay-{match[1]}.sha256").read_bytes() if match else b""
+        with (REPO_ROOT.parent / f"overlay-{match[1]}.sha256").open("rb") as stream:
+            raw = stream.read(SOURCE_INDEX_LIMIT + 1)
         digest = hashlib.sha256(raw).hexdigest()
-        if not match or not digest.startswith(match[1]):
+        if len(raw) > SOURCE_INDEX_LIMIT or not digest.startswith(match[1]):
             return None
         rows = [line.split("  ", 1) for line in raw.decode().splitlines()]
-        same = all((REPO_ROOT / path).is_file() and sha256_file(REPO_ROOT / path) == sha for sha, path in rows)
+        files = {path: sha for sha, path in rows}
     except (OSError, ValueError):
         return None
-    return {"name": REPO_ROOT.name, "index_sha256": digest, "indexed_files": len(rows), "indexed_files_match": same}
+
+    def same(path, sha):
+        # Only a real file of this tree can match: no absolute path, no "..", no link.
+        try:
+            tree = REPO_ROOT.resolve()
+            file = tree / path
+            return file.is_relative_to(tree) and file.resolve() == file and file.is_file() and sha256_file(file) == sha
+        except (OSError, ValueError):
+            return False
+
+    matches = bool(rows) and len(files) == len(rows) and all(same(path, sha) for path, sha in files.items())
+    return {"name": REPO_ROOT.name, "index_sha256": digest, "indexed_files": len(rows), "indexed_files_match": matches}
+
+
+def _own_repository() -> bool:
+    """True when Git, as this process would run it, describes this tree itself and not a surrounding repository."""
+    if not (REPO_ROOT / ".git").exists() or {"GIT_DIR", "GIT_WORK_TREE"} & os.environ.keys():
+        return False
+    try:
+        top = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=REPO_ROOT, capture_output=True, text=True,
+                             timeout=20, check=True).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return bool(top) and Path(top).resolve() == REPO_ROOT.resolve()
 
 
 def prepared_factory_revision(*, required: bool = False) -> dict:
     """The source that prepares an order. A production lane runs exported trees without Git, so an ordinary order
     records that no revision is available, never a parent repository's. `required` is for the private routes, which
     verify the commit later and must refuse here."""
-    if required or (REPO_ROOT / ".git").exists():
+    if required or _own_repository():
         try:
             return {**factory_revision(require_observed=True), "basis": "recorded_at_prepare"}
         except (OSError, subprocess.SubprocessError):

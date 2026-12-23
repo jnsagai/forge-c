@@ -372,6 +372,23 @@ def test_v2_newer_deferred_proposals_cannot_hide_an_older_current_one(tmp_path):
     assert all(reviews_of(store, proposal) == {} for proposal in deferred)
 
 
+def test_one_pass_writes_a_bounded_number_of_receipts_for_the_observed_lines(tmp_path, monkeypatch):
+    store, cfg, _ = setup(tmp_path)
+    monkeypatch.setattr(improvement, "REVIEWS_PER_PASS", 2)
+    for index in range(5):
+        proposed(store, "omniverse2", f"WO-1{index}")  # another line: never counted
+    proposed(store, "twin", "WO-200")  # another order: deferred, never counted
+    facts = improvement.review_proposal
+    monkeypatch.setattr(improvement, "review_proposal", lambda role, proposal, evidence, heartbeat: (
+        ("AGREE", "fixture") if evidence["facts"]["order"] != "WO-200" else facts(role, proposal, evidence, heartbeat)))
+    observed_line = [proposed(store, "twin", f"WO-3{index}") for index in range(5)]
+    remaining = []
+    for _ in range(3):
+        remaining.append(store.review("supervisor", cfg, time.time()))
+    assert remaining == [4, 2, 1]  # 2 receipts, then 2, then 1; the deferred proposal stays
+    assert all(reviews_of(store, proposal) == {"supervisor": "AGREE"} for proposal in observed_line)
+
+
 def test_v3_a_line_heartbeat_never_reviews_another_line(tmp_path):
     store, cfg, _ = setup(tmp_path)
     fresh_path = cfg["reviewers"]["supervisor"]["heartbeat"]

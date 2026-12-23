@@ -138,8 +138,7 @@ def cpu_profile_present() -> bool:
 
 def waiver_root_private(root) -> Path | None:
     """A waiver root counts only while it exists and resolves to a directory owned by this uid with no group or other
-    permission bits (W0 rev 3.1: the parent `/mnt/data` is group-writable, so another account could create or swap
-    in a root of its own). Returns the resolved root, or None."""
+    permission bits (W0 rev 3.1). Returns the resolved root, or None."""
     try:
         real = Path(root).resolve(strict=True)
         info = os.stat(real)

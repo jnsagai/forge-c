@@ -43,13 +43,38 @@ def test_tree_without_git_records_that_no_revision_is_available(export):
     assert workorder.prepared_factory_revision() == {**UNAVAILABLE, "source_tree": None}
 
 
-def test_tree_inside_another_repository_never_records_that_repository(export):
+def test_tree_inside_another_repository_never_records_that_repository(export, monkeypatch):
     tree, _ = export
     git = ["git", "-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid"]
     subprocess.run([*git, "init", "-q"], cwd=tree.parent, check=True)
     subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "fixture"], cwd=tree.parent, check=True)
     assert workorder.factory_revision()["commit"] != "UNKNOWN"  # plain Git discovery reports the parent
     assert workorder.prepared_factory_revision()["basis"] == "NOT_AVAILABLE"
+    (tree / ".git").mkdir()  # an empty folder: Git still moves up to the parent
+    assert workorder.prepared_factory_revision()["basis"] == "NOT_AVAILABLE"
+    (tree / ".git").rmdir()
+    subprocess.run([*git, "init", "-q"], cwd=tree, check=True)
+    subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "own"], cwd=tree, check=True)
+    assert workorder.prepared_factory_revision()["basis"] == "recorded_at_prepare"
+    monkeypatch.setenv("GIT_DIR", str(tree.parent / ".git"))
+    assert workorder.prepared_factory_revision()["basis"] == "NOT_AVAILABLE"
+
+
+@pytest.mark.parametrize("case", ["parent path", "absolute path", "link", "repeated row", "empty index", "missing file"])
+def test_index_that_does_not_describe_this_tree_never_matches(tmp_path, monkeypatch, case):
+    outside = tmp_path / "outside.txt"
+    outside.write_text("outside")
+    sha = hashlib.sha256(b"outside").hexdigest()
+    tree = tmp_path / "export"
+    tree.mkdir()
+    (tree / "own.txt").write_text("outside")
+    (tree / "link").symlink_to(outside)
+    rows = {"parent path": f"{sha}  ../outside.txt\n", "absolute path": f"{sha}  {outside}\n", "link": f"{sha}  link\n",
+            "repeated row": f"{sha}  own.txt\n" * 2, "empty index": "", "missing file": f"{sha}  absent.txt\n"}[case]
+    digest = hashlib.sha256(rows.encode()).hexdigest()
+    (tmp_path / f"overlay-{digest[:16]}.sha256").write_text(rows)
+    monkeypatch.setattr(workorder, "REPO_ROOT", tree.rename(tmp_path / f"source-{digest[:16]}"))
+    assert workorder.prepared_factory_revision()["source_tree"]["indexed_files_match"] is False
 
 
 @pytest.mark.parametrize("failure", [FileNotFoundError("git"), subprocess.TimeoutExpired(["git"], 20),

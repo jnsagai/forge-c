@@ -27,6 +27,7 @@ ROLE = "continuous-improvement"
 TOOLS = ("list_improvement_briefs", "get_improvement_brief", "submit_improvement_proposal", "submit_report_assessment")
 REVIEWERS = ("supervisor", "maintainer")
 REPORT_RULE = "ten-minute-report"
+REVIEWS_PER_PASS = 20
 FRESH_S = 150
 MAX_FEED = 4 * 1024 * 1024
 MAX_BRIEF = 2048
@@ -490,9 +491,11 @@ class Store:
             return db.execute("SELECT id FROM proposals WHERE identity=?", (brief["identity"],)).fetchone()["id"]
 
     def review(self, role: str, config: dict, now: float) -> int:
-        """Review every unreviewed proposal of each line whose own reviewer heartbeat is usable.
+        """Review the unreviewed proposals of each line whose own reviewer heartbeat is usable, oldest first.
 
-        Returns the number of those proposals still deferred after the pass (no receipt from this role)."""
+        One pass writes at most REVIEWS_PER_PASS receipts. Proposals of other lines and deferred proposals do not count
+        toward that limit, so neither can block a newer proposal. Returns the number of proposals on the reviewed
+        lines that still have no receipt from this role."""
         if role not in REVIEWERS:
             raise ValueError("Unrecognized reviewer")
         heartbeats = {}
@@ -505,7 +508,7 @@ class Store:
                 heartbeats[line] = heartbeat
         if not heartbeats:
             raise ObservationUnavailable("REVIEWER_HEARTBEAT_STALE")
-        deferred = 0
+        waiting = written = 0
         with self.connect(write=True) as db:
             pending = db.execute("""SELECT id, body FROM proposals p WHERE NOT EXISTS
                 (SELECT 1 FROM reviews r WHERE r.proposal=p.id AND r.role=?) ORDER BY rowid""", (role,)).fetchall()
@@ -516,10 +519,13 @@ class Store:
                 heartbeat = heartbeats.get(proposal["line"])
                 if heartbeat is None:
                     continue
+                if written == REVIEWS_PER_PASS:
+                    waiting += 1
+                    continue
                 evidence = self.brief(proposal["evidence"])
                 decision, reason = review_proposal(role, proposal, evidence, heartbeat)
                 if decision is None:
-                    deferred += 1
+                    waiting += 1
                     continue
                 receipt = {"proposal": row["id"], "evidence": proposal["evidence"], "role": role, "decision": decision,
                            "reason": reason, "reviewer_state": str(heartbeat["status"]),
@@ -528,7 +534,8 @@ class Store:
                 db.execute("INSERT OR IGNORE INTO reviews VALUES (?,?,?,?)",
                            (row["id"], role, decision, canonical_json(receipt).decode()))
                 self._resolve(db, row["id"])
-        return deferred
+                written += 1
+        return waiting
 
     @staticmethod
     def _resolve(db: sqlite3.Connection, proposal: str) -> None:

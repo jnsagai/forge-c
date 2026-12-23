@@ -97,13 +97,16 @@ def test_baseline_and_pause_rule():
 
 
 def test_interpreter_identity_refuses_a_venv_that_imports_forge_factory(tmp_path):
-    identity = X.interpreter_identity(sys.executable)
-    assert identity["path"] == os.path.realpath(sys.executable) and len(identity["sha256"]) == 64
+    # An empty environment: the interpreter that runs the tests may have the factory package installed itself.
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(tmp_path / "clean")], check=True, timeout=120)
+    clean = tmp_path / "clean/bin/python"
+    identity = X.interpreter_identity(str(clean))
+    assert identity["path"] == os.path.realpath(clean) and len(identity["sha256"]) == 64
     fake = tmp_path / "py"
     site = tmp_path / "site"
     (site / "forge_factory").mkdir(parents=True)
     (site / "forge_factory/__init__.py").write_text("")
-    fake.write_text(f"#!/bin/sh\nPYTHONPATH={site} exec {sys.executable} \"$@\"\n")
+    fake.write_text(f"#!/bin/sh\nPYTHONPATH={site} exec {clean} \"$@\"\n")
     fake.chmod(0o700)
     with pytest.raises(Refused) as exc:
         X.interpreter_identity(str(fake))

@@ -547,8 +547,8 @@ def test_t9_waived_records_are_read_only_below_the_allowlisted_bases(env, monkey
 
 
 def test_t9_a_root_counts_only_while_it_is_private_and_ours(env, monkeypatch):
-    """W0 rev 3.1 (review item 2): the roots' parent is group-writable on the host, so a root must exist, resolve to
-    a directory owned by this uid and carry no group/other bits; otherwise nothing below it is allowed."""
+    """W0 rev 3.1 (review item 2): a root must exist, resolve to a directory owned by this uid and carry no
+    group/other bits; otherwise nothing below it is allowed."""
     rec = record(env, SHA_FIXTURE)
     put(env, rec)
     assert authz.waiver_root_private(env.root) == env.root.resolve()

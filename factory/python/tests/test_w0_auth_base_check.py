@@ -134,20 +134,20 @@ def test_line_queue_is_read_from_a_private_copy_with_its_wal(host, monkeypatch):
         writer.close()
 
 
-def test_a_root_parent_without_the_sticky_bit_is_warned(host):
+def test_a_root_whose_parent_does_not_protect_it_is_warned(host):
     rc, report = run(host.tmp, "--qualification-unit", "forge-line-a.service",
                      "--qualification-unit", "forge-cpu-qual@.service")
-    assert report["warnings"] == [] and report["waiver_roots"][0]["parent_sticky"] is False
-    host.tmp.chmod(0o2771)  # like /mnt/data: group-writable, no sticky bit
+    assert report["warnings"] == [] and report["waiver_roots"][0]["parent_protects"] is True
+    host.tmp.chmod(0o771)
     try:
         rc, report = run(host.tmp, "--qualification-unit", "forge-line-a.service",
                          "--qualification-unit", "forge-cpu-qual@.service")
         assert rc == 0 and report["result"] == "PASS"  # a warning, not a failure
-        assert [w["warning"] for w in report["warnings"]] == ["PARENT_NOT_STICKY"]
-        host.tmp.chmod(0o3771)  # sticky
+        assert [w["warning"] for w in report["warnings"]] == ["PARENT_PERMISSIONS"]
+        host.tmp.chmod(0o1771)
         rc, report = run(host.tmp, "--qualification-unit", "forge-line-a.service",
                          "--qualification-unit", "forge-cpu-qual@.service")
-        assert report["warnings"] == [] and report["waiver_roots"][0]["parent_sticky"] is True
+        assert report["warnings"] == [] and report["waiver_roots"][0]["parent_protects"] is True
     finally:
         host.tmp.chmod(0o700)
 

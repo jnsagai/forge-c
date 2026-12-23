@@ -18,8 +18,7 @@ Only path values are kept: other environment values, which may hold credentials,
 For each base the report gives `waiver_base_allowed` of the W0 `authz` in this checkout and, separately,
 `would_be_allowed_once_created`: the path does not exist yet but lies lexically below a waiver root. Each waiver root
 is reported with its existence, owner and mode, and whether `authz.waiver_root_private` accepts it; a warning (not a
-failure) is raised when a root's parent is group/other-writable without the sticky bit (the rename/replace race of
-ADR-DA-028 decision 4).
+failure) is raised when the permissions of a root's parent do not protect the root.
 
 FAIL if: a waiver root is missing or not private; a base of a unit that is not named as a qualification unit is
 allowed, or would be once created; such a unit's text names a waiver root; or a sealed native receipt mixes
@@ -220,8 +219,7 @@ def root_state(root: Path) -> dict:
                private=authz.waiver_root_private(root) is not None)
     try:
         parent = os.stat(root.parent)
-        row.update(parent_sticky=bool(parent.st_mode & stat.S_ISVTX),
-                   parent_shared_writable=bool(parent.st_mode & 0o022))
+        row.update(parent_protects=not parent.st_mode & 0o022 or bool(parent.st_mode & stat.S_ISVTX))
     except OSError:
         pass
     return row
@@ -265,9 +263,9 @@ def main(argv: list[str] | None = None) -> int:
               "waiver_roots": [root_state(Path(r)) for r in authz.WAIVER_ROOTS], "units": [], "receipts": [],
               "failures": [], "warnings": []}
     for root in report["waiver_roots"]:
-        if root.get("parent_shared_writable") and not root.get("parent_sticky"):
-            report["warnings"].append({"waiver_root": root["root"], "warning": "PARENT_NOT_STICKY",
-                                       "detail": "another account can rename or swap this root (ADR-DA-028 dec. 4)"})
+        if root.get("parent_protects") is False:
+            report["warnings"].append({"waiver_root": root["root"], "warning": "PARENT_PERMISSIONS",
+                                       "detail": "the parent directory does not protect this root"})
         if not root["exists"]:
             report["failures"].append({"waiver_root": root["root"], "reason": "MISSING"})
         elif not root["private"]:
