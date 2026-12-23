@@ -9,6 +9,7 @@ Every terminal path ends in the deterministic finalizer (workflow node, or exter
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import re
 import shutil
@@ -45,6 +46,36 @@ def factory_revision(*, require_observed: bool = False) -> dict:
         "branch": git("rev-parse", "--abbrev-ref", "HEAD") or "UNKNOWN",
         "basis": "recorded_at_launch",
     }
+
+
+def _sealed_source_index() -> dict | None:
+    """Identity of an exported source tree: `source-<tag>` beside `overlay-<tag>.sha256`, where the tag starts the
+    index's own digest. The index lists `<sha256>  <path>`. None when the tree has no such index."""
+    match = re.fullmatch(r"source-([0-9a-f]{16})", REPO_ROOT.name)
+    try:
+        raw = (REPO_ROOT.parent / f"overlay-{match[1]}.sha256").read_bytes() if match else b""
+        digest = hashlib.sha256(raw).hexdigest()
+        if not match or not digest.startswith(match[1]):
+            return None
+        rows = [line.split("  ", 1) for line in raw.decode().splitlines()]
+        same = all((REPO_ROOT / path).is_file() and sha256_file(REPO_ROOT / path) == sha for sha, path in rows)
+    except (OSError, ValueError):
+        return None
+    return {"name": REPO_ROOT.name, "index_sha256": digest, "indexed_files": len(rows), "indexed_files_match": same}
+
+
+def prepared_factory_revision(*, required: bool = False) -> dict:
+    """The source that prepares an order. A production lane runs exported trees without Git, so an ordinary order
+    records that no revision is available, never a parent repository's. `required` is for the private routes, which
+    verify the commit later and must refuse here."""
+    if required or (REPO_ROOT / ".git").exists():
+        try:
+            return {**factory_revision(require_observed=True), "basis": "recorded_at_prepare"}
+        except (OSError, subprocess.SubprocessError):
+            if required:
+                raise
+    return {"commit": "UNKNOWN", "dirty": None, "branch": "UNKNOWN", "basis": "NOT_AVAILABLE",
+            "source_tree": _sealed_source_index()}
 
 
 def model_profile(model: str, provider: str, code_model: str | None, nodes: dict) -> dict:

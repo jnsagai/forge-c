@@ -169,7 +169,7 @@ def graph(order_dir, profile_id, through="handoff", *, render_context=None, priv
 
 def prepare(wo, arch, profile_id, *, pilot=(), through="handoff", previous=None, state=None,
             graph_context=None, toml_context=None, source_snapshot=None, preflight_root=None):
-    from ..workorder import factory_revision
+    from ..workorder import prepared_factory_revision
 
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{1,120}", wo) or through not in STAGES:
         raise ValueError("SWE3_INVALID_ORDER")
@@ -215,7 +215,7 @@ def prepare(wo, arch, profile_id, *, pilot=(), through="handoff", previous=None,
         po = load_order(previous)
         if po["input_receipt"] != upstream["receipt_sha256"] or po["profile_sha256"] != prof["_sha256"]:
             raise ValueError("SWE3_PREVIOUS_ORDER_DIFFERENT_INPUT")
-    revision = {**factory_revision(require_observed=True), "basis": "recorded_at_prepare"}
+    revision = prepared_factory_revision(required=source_snapshot is not None)
     original = bundle["manifest"]
     local_profile = {"id": profile_id, "version": prof["version"], "config": prof["_path"],
                      "config_sha256": prof["_sha256"]}

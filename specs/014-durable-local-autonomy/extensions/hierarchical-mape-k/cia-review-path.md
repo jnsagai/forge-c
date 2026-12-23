@@ -16,7 +16,7 @@ Read-only analysis of the deployed CIA (`continuous_improvement.py` at `16930962
 - `Store.review` fetches all proposals that do not yet have a receipt from this role, in ascending `rowid` order. The query has no `LIMIT`.
 - It verifies `digest(body) == id` for every fetched row, of every line, and raises `ValueError("Sealed proposal changed")` exactly as today. Tamper detection is therefore unchanged.
 - It evaluates every proposal whose line has a usable heartbeat (D3) and skips the others.
-- The 20-row `LIMIT` is removed. Evaluation is pure; the only per-proposal cost is one `brief()` read. No proposal can block any other, older or newer.
+- The 20-row `LIMIT` is removed. Evaluation is pure; the only per-proposal cost is one `brief()` read. No proposal can block any other, older or newer. Both reviewers are fixed rules and call no model, so a long queue cannot load the local model. No fixed number bounds the pass. There can be one proposal per line, order, phase, cell and rule, plus one per progress report assessed as an opportunity, so the queue grows slowly. A pass over 4,000 deferred proposals took 0.6 s on a laptop, against a 30 s poll interval.
 
 **D2. Report proposals (fixes 2 by deployment).** This module's `review_proposal` returns for `REPORT_RULE` before it reads `samples` or `rule["seconds"]`: the supervisor at lines 544–545 and the maintainer at lines 546–551. No code change is needed here. Deploying this module replaces the deployed build that raises `KeyError('samples')`. A regression test (V7) pins the behaviour through the real report flow.
 

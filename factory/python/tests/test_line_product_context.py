@@ -193,9 +193,12 @@ def test_grouped_prepare_records_existing_line_source_provenance(tmp_path, monke
 
     monkeypatch.setattr(workorder, "factory_revision", unobserved_revision)
     unknown_work_order = "EGM-NATIVE-PREPARE-UNOBSERVED-SOURCE"
-    with pytest.raises(subprocess.CalledProcessError):
-        swe3_order.prepare(unknown_work_order, architecture, profile_id)
-    assert not (tmp_path / "workorders" / unknown_work_order).exists()
+    monkeypatch.undo()
+    monkeypatch.setenv("FORGE_STATE_DIR", str(tmp_path))
+    monkeypatch.setattr(workorder, "factory_revision", unobserved_revision)
+    unknown, _ = swe3_order.prepare(unknown_work_order, architecture, profile_id)
+    recorded = json.loads((unknown / ".forge-run/manifest.json").read_bytes())["factory_revision"]
+    assert (recorded["commit"], recorded["basis"]) == ("UNKNOWN", "NOT_AVAILABLE")
 
 
 def test_factory_revision_requires_successful_git_observation_when_requested(monkeypatch):
