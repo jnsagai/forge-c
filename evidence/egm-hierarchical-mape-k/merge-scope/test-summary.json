@@ -121,6 +121,9 @@
     "reason": "failure forge_factory.afo.durable.Refused: PROVIDER_PROCESS_OBSERVATION_UNAVAILABLE:ProcessLookupError",
     "passes_when_its_file_runs_alone": true
    }
+  ],
+  "left_out": [
+   "test_cre_d4_promotion.py"
   ]
  },
  "signed_tests_with_accepted_archive": {

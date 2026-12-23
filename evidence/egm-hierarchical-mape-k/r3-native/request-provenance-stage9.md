@@ -1,6 +1,6 @@
 # Exact request provenance — isolated Stage 9
 
-**Commit ids.** The reviews and test runs in this file used private commits. Since 2026-12-23 the text names the published commits with exactly the same patch. Their parents differ, so the full trees can differ from the ones that were tested. The [list of commit ids](../commit-references.md) gives the original ids.
+**Commit ids.** Twelve of the commits in this file were private when they were reviewed and tested. Since 2026-12-23 the text names the published commits with exactly the same patch. Their parents differ, so the full trees can differ from the ones that were tested. The [list of commit ids](../commit-references.md) marks them as "Corrected in the reports" and gives the original ids.
 
 ## Independent design review and resolution
 

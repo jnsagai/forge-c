@@ -12,7 +12,7 @@ Read-only analysis of the deployed CIA (`continuous_improvement.py` at `16930962
 
 ## Design
 
-**D1. No cap; every covered proposal is evaluated on every pass (fixes 1).**
+**D1. No proposal can block another; a pass writes at most 20 receipts (fixes 1).**
 - `Store.review` fetches all proposals that do not yet have a receipt from this role, in ascending `rowid` order. The query has no `LIMIT`.
 - It verifies `digest(body) == id` for every fetched row, of every line, and raises `ValueError("Sealed proposal changed")` exactly as today. Tamper detection is therefore unchanged.
 - It evaluates the proposals whose line has a usable heartbeat (D3), oldest first, until it has written 20 receipts. It then only counts the rest of them. It skips proposals of other lines.
