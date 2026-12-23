@@ -2205,27 +2205,43 @@ def rehearse_active_owner_stage(root, primary, peer, instance, data, provider):
         with patch.object(swe3_preflight_cohort, "datetime", WorkerExpiryClock):
             reject_owned("worker-grant-expiry", {"PREFLIGHT_COHORT_AFO_POLICY_CHANGED", "AUTH_NOT_CURRENT", "PREFLIGHT_COHORT_EXPIRED"}, pin)
         reject_during_observation("worker-grant-expiry-at-observer", patch.object(swe3_preflight_cohort, "datetime", WorkerExpiryClock), pin)
-        actual_argv = swe3_order.stage_argv(detail, "intake", render_context=swe3_order.graph_render_context(native["profile"]),
-                                            private_preflight=True)
-        with subprocess.Popen(actual_argv, cwd=workspace, env=os.environ.copy(),
-                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as independent:
+        render_context = swe3_order.graph_render_context(native["profile"])
+        actual_argv = swe3_order.stage_argv(detail, "intake", render_context=render_context, private_preflight=True)
+        independent_env = {**os.environ, **render_context["variables"]}
+        with tempfile.TemporaryFile() as child_log, subprocess.Popen(
+                actual_argv, cwd=workspace, env=independent_env,
+                stdout=child_log, stderr=subprocess.STDOUT) as independent:
             try:
                 independent_pin = capture_stage_process(independent.pid, workspace)
-                assert independent_pin.command_sha256 == pin.command_sha256 and independent_pin.executable_id == pin.executable_id
+                assert (independent_pin.command_sha256 == pin.command_sha256
+                        and independent_pin.executable_id == pin.executable_id)
+                parent, ticks = native_observation._stage_parent_sample(independent.pid)
+                assert parent == os.getpid() and ticks == independent_pin.start_ticks
                 actual_ancestry = native_observation._stage_ancestry
                 ancestry_refusals = []
+                callback_samples = []
 
                 def prove_ancestry_refusal(observed_instance, process):
-                    assert independent.poll() is None and observed_instance == instance and process == independent_pin
+                    callback_samples.append((independent.poll(), observed_instance == instance, process == independent_pin))
+                    assert callback_samples[-1] == (None, True, True), callback_samples
                     try:
                         return actual_ancestry(observed_instance, process)
-                    except ValueError as exc:
-                        ancestry_refusals.append(str(exc))
+                    except (ValueError, Refused, OSError) as exc:
+                        ancestry_refusals.append((type(exc).__name__, str(exc)))
                         raise
 
                 with patch.object(native_observation, "_stage_ancestry", prove_ancestry_refusal):
                     reject_owned("matching-argv-independent-process", {"PRIVATE_FABRO_ACTIVE_STAGE_AUTHORITY_UNPROVEN"}, independent_pin)
-                assert ancestry_refusals == ["Original Fabro server is not a stage ancestor"] and independent.poll() is None
+                assert (ancestry_refusals == [("ValueError", "Original Fabro server is not a stage ancestor")]
+                        and callback_samples == [(None, True, True)] and independent.poll() is None), (
+                            ancestry_refusals, callback_samples, independent.poll())
+                assert capture_stage_process(independent.pid, workspace) == independent_pin
+                assert native_observation._stage_parent_sample(independent.pid) == (parent, ticks)
+            except BaseException:
+                child_log.seek(0)
+                print("Independent native intake exit:", independent.poll(), "output:",
+                      child_log.read(4096).decode("utf-8", errors="replace"), file=sys.stderr, flush=True)
+                raise
             finally:
                 independent.terminate()
         peer_workspace = Path(os.readlink(f"/proc/{peer[0].pid}/cwd"))
