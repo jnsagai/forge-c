@@ -173,7 +173,7 @@ def _product_context(connection, snapshot, root, job_id, check, *, check_binding
     envelope = _decode(order["envelope"], sealed=False)
     contracts.require("work-order", envelope)
     # C2a.5a: the Line controller admits with the Line grant and Line policy SHA; C2a.5b binds that SHA.
-    _require(order["launch_scope"] is None and (order["request_id"], order["tenant_scope"]) == (work_order, "line-local")
+    _require((order["request_id"], order["tenant_scope"]) == (work_order, "line-local")
              and order["authorization_id"] == arm["line_policy_authorization_id"] and _hex(order["policy_sha256"])
              and (envelope["request_id"], envelope["tenant_scope"], envelope["model_profile"], envelope["driver_class"])
              == (work_order, "line-local", "cpu", source["driver_class"]))
@@ -1139,7 +1139,7 @@ def _observe_arm(reader, root, manifest_ref, work_order, database_id):
     # 2. Order and mission link.
     connection = reader.connect()
     order = _row(connection, "SELECT * FROM afo_work_orders WHERE order_id=?", (order_id,), check)
-    _require((order["request_id"], order["tenant_scope"], order["launch_scope"]) == (work_order, "line-local", None))
+    _require((order["request_id"], order["tenant_scope"]) == (work_order, "line-local"))
     link = _row(connection, "SELECT mission_id FROM afo_mission_orders WHERE order_id=?", (order_id,), check)
     _require(link["mission_id"] == mission_id)
     # 3. Attempts and jobs.

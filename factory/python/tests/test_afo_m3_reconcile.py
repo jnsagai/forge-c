@@ -9,8 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 from forge_factory.afo import checkpoints, dispatch
-from forge_factory.afo.durable import Refused
-from forge_factory.afo.queue import PRIVATE_INTAKE_SCOPE, QueueError, Store
+from forge_factory.afo.queue import QueueError, Store
 from test_afo_m2_queue import _env  # noqa: F401 - shared fixtures/helpers
 
 ALLOW = lambda req: SimpleNamespace(allow=True, code="ALLOWED")  # noqa: E731
@@ -59,38 +58,6 @@ def test_clean_launch_persists_intent_then_receipt(admitted):
     assert a["state"] == "RUNNING" and a["record"]["fabro_run_id"] == "RUN1" and s.order(oid)["state"] == "RUNNING"
     assert f.runs[0]["labels"]["afo_attempt"] == aid and len(f.runs[0]["labels"]["afo_nonce"]) == 16
     assert s.commands()[0]["state"] == "ACKED" and dispatch.dispatch_pending(s, f.launcher(), decide=ALLOW) == []
-
-
-def test_ordinary_consumers_exclude_private_rows_before_callbacks(admitted):
-    store, order_id, _, _ = admitted
-    with store.tx() as c:
-        # Stage a future private command on this disposable queue copy.
-        c.execute("DROP TRIGGER afo_private_order_identity")
-        c.execute("DROP TRIGGER afo_private_order_parked_update")
-        c.execute("DROP TRIGGER afo_private_outbox_update")
-        c.execute("UPDATE afo_work_orders SET launch_scope=?,launch_envelope_sha256=? WHERE order_id=?",
-                  (PRIVATE_INTAKE_SCOPE, "a" * 64, order_id))
-    command, = store.commands()
-
-    def unexpected(*args):
-        pytest.fail("Ordinary callback saw a private claim")
-
-    assert dispatch.dispatch_pending(store, unexpected, decide=unexpected, manifest_loader=unexpected) == []
-    injected = {**command, "payload": "{}"}
-    assert dispatch.dispatch_pending(store, unexpected, commands=[injected], decide=unexpected) == []
-    store.mark_command(command["command_id"], "IN_FLIGHT")
-    assert dispatch.reconcile_inflight(store, unexpected, commands=[injected]) == []
-    assert dispatch.reconcile_inflight(store, unexpected) == []
-    with pytest.raises(Refused, match="ORDINARY_LAUNCH_COMMAND_REQUIRED"):
-        dispatch.adopt(store, injected, "fixture-native-id")
-    assert store.order(order_id)["state"] == "ADMITTED"
-    assert dispatch.reconcile_running(store, unexpected, recover=unexpected) == []
-    store.transition(order_id, "RUNNING", "fixture")
-    assert dispatch.reconcile_running(store, unexpected, recover=unexpected) == []
-    assert dispatch.enforce_deadlines(store, None, client=unexpected) == []
-    store.transition(order_id, "VALIDATING", "fixture")
-    assert dispatch.validate(store, unexpected) == []
-    assert store.commands()[0]["state"] == "IN_FLIGHT"
 
 
 def test_reconcile_empty_ordinary_queue_still_observes_native_inventory(tmp_path):

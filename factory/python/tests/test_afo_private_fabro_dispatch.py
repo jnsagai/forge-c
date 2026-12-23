@@ -892,11 +892,8 @@ def test_private_product_binding_recovers_the_two_link_stage(tmp_path, monkeypat
         assert final.read_bytes() == prepared.canonical(binding) and final.stat().st_nlink == 1 and not stage.exists()
 
 
-def test_sender_transfer_preserves_v11_schema_and_existing_only_ordinary_open(tmp_path):
-    ordinary = queue.Store(tmp_path / "ordinary-afo.sqlite3")
-    assert queue.Store(ordinary.path, must_exist=True).schema_version() == 11
-    with closing(sqlite3.connect(ordinary.path)) as c:
-        rows = c.execute("SELECT type,name,tbl_name,sql FROM sqlite_schema ORDER BY type,name").fetchall()
+def test_sender_transfer_preserves_v11_schema():
+    rows = prepared._prepared_queue_schema(11)
     result = hashlib.sha256(json.dumps(rows, ensure_ascii=True, separators=(",", ":")).encode()).hexdigest()
     assert result == "0d9aaa270a49edf47591d7434358c72827beaa3838a51a63b29791b0e2b3980f"
 
@@ -1360,14 +1357,19 @@ def test_private_boundary_reports_unknown_when_authority_teardown_fails(private_
 
 
 @pytest.fixture
-def offline_booking(parked, tmp_path):
+def offline_booking(parked, tmp_path, monkeypatch):
+    """A renamed copy of a private store. An ordinary open refuses it by its tables; the tests below switch that
+    first check off to show that the product routes refuse the private job on their own as well."""
     import shutil
 
     parked.claim()
     booking = parked.reserve_product()
     path = tmp_path / "offline-afo.sqlite3"
     shutil.copyfile(parked.path, path)
-    return queue.Store(path), booking
+    with pytest.raises(queue.QueueError, match="^PRIVATE_PREPARED_ROUTE_REQUIRED$"):
+        queue.Store(path)
+    monkeypatch.setattr(queue, "_reject_private_schema", lambda c: None)
+    return queue.Store(path, must_exist=True), booking
 
 
 def test_private_product_refuses_generic_terminal_and_release_paths(offline_booking):

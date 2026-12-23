@@ -1,5 +1,7 @@
 # Take over the scheduler lease for a private Fabro launch
 
+**Amended 2026-12-23.** Ordinary stores stay at schema version 9. Versions 10 and 11 apply to private stores only, as set out in the [store separation amendment](het-private-queue-admission.md#amendment-2026-12-23-ordinary-and-private-stores-have-separate-schemas).
+
 The existing Conductor can record and replay the private dispatch intent. A process holding that receipt still needs current scheduler ownership before it can record CRE `PENDING` and call Fabro. This increment gives the sender's internal preparation path that ownership. An expired scheduler lease never releases the inference lease. [B2 contract](het-private-dispatch.md) · [Qualified AFO intent](private-fabro-dispatch-intent.md)
 
 ## Detailed Implementation Plan

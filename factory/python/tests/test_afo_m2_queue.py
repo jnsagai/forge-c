@@ -152,12 +152,21 @@ def test_pre_send_schema_reference_fences_lease_and_preserves_rollback(version):
 def test_pre_send_schema_reference_only_allows_the_parked_close_projection(repo, tmp_path):
     from forge_factory.afo.durable import canonical, digest
     from forge_factory.afo.private_pre_send_schema import FIELDS, KIND, SCHEMA, VERSION
-    from forge_factory.afo.queue import CONDUCTOR_EVENT_PRODUCER, PRIVATE_ENDED_OUTCOME, PRIVATE_INTAKE_OWNER, order_id_for
+    from forge_factory.afo.queue import (
+        CONDUCTOR_EVENT_PRODUCER,
+        PRIVATE_ENDED_OUTCOME,
+        PRIVATE_INTAKE_OWNER,
+        PRIVATE_QUEUE_FILENAME,
+        order_id_for,
+    )
 
     with closing(sqlite3.connect(":memory:", isolation_level=None)) as connection:
         connection.row_factory = sqlite3.Row
         connection.execute("BEGIN EXCLUSIVE")
         Store._migrate(connection, through=10)
+        connection.execute("COMMIT")
+        parked_image = connection.serialize()
+        connection.execute("BEGIN EXCLUSIVE")
         store = Store(tmp_path / "unused.sqlite3", _prepared_connection=connection)
         stamp = NOW.isoformat(timespec="microseconds")
         connection.execute("INSERT INTO afo_control VALUES (?,?,?,?)", (PRIVATE_INTAKE_OWNER, "test", stamp,
@@ -212,13 +221,14 @@ def test_pre_send_schema_reference_only_allows_the_parked_close_projection(repo,
         ]
         assert connection.execute("SELECT COUNT(*) FROM afo_attempts").fetchone()[0] == 0
 
-    with closing(sqlite3.connect(tmp_path / "file.sqlite3")) as connection:
+    path = tmp_path / PRIVATE_QUEUE_FILENAME
+    path.write_bytes(parked_image)
+    with closing(sqlite3.connect(path)) as connection:
         with pytest.raises(QueueError, match="PRIVATE_PREPARED_ROUTE_REQUIRED"):
             Store._migrate(connection, through=VERSION, _settlement_writer=VERSION)
-        Store._migrate(connection, through=10)
         connection.execute("INSERT INTO afo_control VALUES (?,?,?,?)", (PRIVATE_INTAKE_OWNER, "test", stamp,
                                                                           CONDUCTOR_EVENT_PRODUCER))
-        store = Store(tmp_path / "file.sqlite3", _prepared_connection=connection)
+        store = Store(path, _prepared_connection=connection)
         with pytest.raises(QueueError, match="PRIVATE_PREPARED_ROUTE_REQUIRED"):
             store._migrate_private_pre_send_in(connection)
         assert connection.execute("SELECT max(version) FROM afo_schema_version").fetchone()[0] == 10
@@ -300,42 +310,50 @@ def test_ordinary_intake_still_accepts_non_json_manifest(repo):
     assert created and store.order(order_id)["state"] == "QUEUED"
 
 
-def test_parked_intake_is_excluded_before_ordinary_lease_or_outbox(repo):
+def test_ordinary_store_cannot_hold_a_private_order(repo):
     from forge_factory.afo.queue import order_id_for
 
     store = Store()
     normal, _ = store.submit(_env(repo), repo=repo, max_queued=10)
     envelope = _env(repo, rid="FIXTURE-PARKED", name="parked", prio="HIGH")
     parked = order_id_for(envelope["tenant_scope"], envelope["request_id"])
-    with store.tx() as c:
-        owner = Store(store.path, _prepared_connection=c)
-        assert owner._submit_in(c, envelope, parked, 10, private=True) == (parked, True)
+    with pytest.raises(QueueError, match="^PRIVATE_PREPARED_ROUTE_REQUIRED$"), store.tx() as c:
+        Store(store.path, _prepared_connection=c)._submit_in(c, envelope, parked, 10, private=True)
+    assert store.order(parked) is None
     assert store.next_candidate(3600)["order_id"] == normal
-    epoch = store.acquire_lease("scheduler", "test", 60)
-    with pytest.raises(QueueError, match="^PRIVATE_PREPARED_ROUTE_FENCED"):
-        store.admit(parked, epoch=epoch, scope="scheduler", policy_sha256="policy",
-                    authorization_id="fixture", max_concurrent=1)
-    with pytest.raises(sqlite3.IntegrityError, match="PRIVATE_PREPARED_ROUTE_FENCED"), store.tx() as c:
-        c.execute("UPDATE afo_work_orders SET state='ADMITTED' WHERE order_id=?", (parked,))
-    with pytest.raises(sqlite3.IntegrityError, match="PRIVATE_PREPARED_ROUTE_FENCED"), store.tx() as c:
-        c.execute("INSERT INTO afo_attempts (attempt_id,order_id,seq,state,record,created_utc) VALUES (?,?,?,?,?,?)",
-                  ("bypass-attempt", parked, 1, "PREPARED", "{}", NOW.isoformat()))
-    with pytest.raises(sqlite3.IntegrityError, match="PRIVATE_PREPARED_ROUTE_FENCED"), store.tx() as c:
-        c.execute("INSERT INTO afo_commands_outbox (command_id,kind,idempotency_key,order_id,fencing_epoch,payload,state,created_utc)"
-                  " VALUES (?,?,?,?,?,?,?,?)", ("bypass-command", "FABRO_LAUNCH", "key", parked, 1, "{}", "PENDING", NOW.isoformat()))
-    assert store.order(parked)["state"] == "QUEUED"
-    assert store.attempts(parked) == []
-    assert store.commands() == []
+
+
+def test_parked_private_order_is_fenced_from_ordinary_lifecycle_statements(repo, tmp_path):
+    from forge_factory.afo.queue import order_id_for
+
+    envelope = _env(repo, rid="FIXTURE-PARKED", name="parked", prio="HIGH")
+    parked = order_id_for(envelope["tenant_scope"], envelope["request_id"])
+    with closing(sqlite3.connect(":memory:", isolation_level=None)) as c:
+        c.row_factory = sqlite3.Row
+        Store._migrate(c, through=10)
+        assert Store(tmp_path / "unused.sqlite3", _prepared_connection=c)._submit_in(
+            c, envelope, parked, 10, private=True) == (parked, True)
+        for statement, params in (
+            ("UPDATE afo_work_orders SET state='ADMITTED' WHERE order_id=?", (parked,)),
+            ("INSERT INTO afo_attempts (attempt_id,order_id,seq,state,record,created_utc) VALUES (?,?,?,?,?,?)",
+             ("bypass-attempt", parked, 1, "PREPARED", "{}", NOW.isoformat())),
+            ("INSERT INTO afo_commands_outbox (command_id,kind,idempotency_key,order_id,fencing_epoch,payload,state,"
+             "created_utc) VALUES (?,?,?,?,?,?,?,?)",
+             ("bypass-command", "FABRO_LAUNCH", "key", parked, 1, "{}", "PENDING", NOW.isoformat())),
+        ):
+            with pytest.raises(sqlite3.IntegrityError, match="PRIVATE_PREPARED_ROUTE_FENCED"):
+                c.execute(statement, params)
+        assert c.execute("SELECT state FROM afo_work_orders").fetchone()[0] == "QUEUED"
+        assert c.execute("SELECT (SELECT COUNT(*) FROM afo_attempts)+(SELECT COUNT(*) FROM afo_commands_outbox)"
+                         ).fetchone()[0] == 0
 
 
 def test_queue_migration_prefix_and_upgrade_remain_in_caller_transaction():
     from contextlib import closing
 
-    from forge_factory.afo.queue import MIGRATIONS
-
     with closing(sqlite3.connect(":memory:", isolation_level=None)) as connection:
         connection.execute("BEGIN IMMEDIATE")
-        Store._migrate(connection, through=9)
+        Store._migrate(connection)
         assert connection.execute("SELECT MAX(version) FROM afo_schema_version").fetchone()[0] == 9
         assert "launch_scope" not in {row[1] for row in connection.execute("PRAGMA table_info(afo_work_orders)")}
         connection.execute("COMMIT")
@@ -348,9 +366,11 @@ def test_queue_migration_prefix_and_upgrade_remain_in_caller_transaction():
         assert "launch_scope" not in {row[1] for row in connection.execute("PRAGMA table_info(afo_work_orders)")}
 
         connection.execute("BEGIN IMMEDIATE")
-        Store._migrate(connection)
+        Store._migrate(connection, through=11)
         connection.execute("COMMIT")
-        assert connection.execute("SELECT MAX(version) FROM afo_schema_version").fetchone()[0] == len(MIGRATIONS)
+        assert connection.execute("SELECT MAX(version) FROM afo_schema_version").fetchone()[0] == 11
+        with pytest.raises(QueueError, match="^PRIVATE_PREPARED_ROUTE_REQUIRED$"):
+            Store._migrate(connection)
         with pytest.raises(QueueError, match="AFO_SCHEMA_DOWNGRADE_FORBIDDEN"):
             Store._migrate(connection, through=9)
 
@@ -374,8 +394,8 @@ def test_queue_owner_migrates_existing_ordinary_orders(repo, monkeypatch):
     Store(path)
     migrated = Store(path, must_exist=True)
     order = migrated.next_candidate(3600)
-    assert order["order_id"] == order_id
-    assert order["launch_scope"] is None and order["launch_envelope_sha256"] is None
+    assert order["order_id"] == order_id and migrated.schema_version() == 9
+    assert "launch_scope" not in order
 
 
 def test_transitions_follow_the_contract_fsm_with_cas_and_audit(repo):

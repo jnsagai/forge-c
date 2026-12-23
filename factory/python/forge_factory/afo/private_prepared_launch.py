@@ -1627,8 +1627,9 @@ class _PreparedClaim:
 
     def create(self, store, connection, marker, now):
         order = self._order(connection)
-        due = store._next_due_order(connection, self.checked.product.aging_seconds, now.timestamp(), PRIVATE_INTAKE_SCOPE)
-        _require(order["state"] == "QUEUED" and due is not None and due["order_id"] == self.oid, CLAIM_HELD)
+        due = store._next_due_order(connection, self.checked.product.aging_seconds, now.timestamp())
+        _require(order["state"] == "QUEUED" and due is not None
+                 and (due["order_id"], due["launch_scope"]) == (self.oid, PRIVATE_INTAKE_SCOPE), CLAIM_HELD)
         _require(not connection.execute(
             "SELECT EXISTS (SELECT 1 FROM afo_attempts)"
             " OR EXISTS (SELECT 1 FROM afo_commands_outbox)"

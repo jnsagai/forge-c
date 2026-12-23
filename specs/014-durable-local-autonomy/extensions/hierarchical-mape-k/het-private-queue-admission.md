@@ -29,3 +29,21 @@ Use the approved preparation fixture, regenerated and re-signed on the exact cle
 - Run the existing B1 native fixture regressions, AFO queue and reconciliation regressions, signed qualification-intake tests, static design and SDD-1. Confirm no inference, scheduling or Fabro launch was attempted. Report absent fixtures or a withheld gate as `NOT_RUN`.
 
 The listed exact-source signed tests qualify the queue handoff for HM-T09c once they pass. Its test record must name the exact source pin and the bound order evidence. HM-T09c also requires the authenticated dispatch, adoption and live attachment that follow it.
+
+## Amendment 2026-12-23: ordinary and private stores have separate schemas
+
+Earlier revisions added schema versions 10 and 11 to the ordinary migration list, so any ordinary writable open upgraded the production queue and an existing-only open refused a version 9 store. This amendment replaces that part of the design. It applies wherever this plan, the [claim contract](private-fabro-claim.md), the [send fence](private-fabro-send-fence.md) or the [private dispatch design](het-private-dispatch.md) describe ordinary behavior at version 10 or later.
+
+| Rule | Implementation |
+| --- | --- |
+| An ordinary store is always version 9, the version on `main` | `queue.MIGRATIONS` ends at 9. `queue.PRIVATE_MIGRATIONS` holds 10 and 11. Their SQL is unchanged |
+| Private migrations need the private route | `Store._migrate(through=10..19)` on a file requires the private file name or attribute and an existing private schema. The first private image is still built in memory |
+| An ordinary open refuses a private store before it changes a byte | Every ordinary open, snapshot, backup and restore checks the file name, the attribute and the tables. A renamed copy is refused with `PRIVATE_PREPARED_ROUTE_REQUIRED` |
+| A private open refuses an ordinary store | `_PrivateQueueCustody` still requires the exact private schema, owner marker and attribute |
+| No ordinary store can hold a private order | The scope columns do not exist at version 9. The ordinary dispatcher therefore needs no scope filter, and `dispatch.py` is again identical to `main` |
+
+`main` has no such check in its own code. It would open a private file if someone pointed it at one, and convert it to WAL, after which the private route refuses it. No supported path does this, because private queues have their own directory and file name.
+
+The next ordinary migration needs a numbering decision, because private stores already use 10 to 19.
+
+[test_afo_queue_store_separation.py](../../../../factory/python/tests/test_afo_queue_store_separation.py) runs one ordinary lifecycle with `main`'s source and with this source, in every hand-over order, and compares all results and rows. It also covers simultaneous writers, a process killed at each migration, and refusal in both directions.

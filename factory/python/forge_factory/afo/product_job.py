@@ -14,7 +14,7 @@ from .durable import Refused, canonical, digest, immutable_json
 from .execution_lifecycle import Executions
 from .mission_ledger import MissionLedger
 from .mission_lifetime import end as mission_end
-from .queue import PRIVATE_INTAKE_SCOPE
+from .queue import PRIVATE_INTAKE_SCOPE, launch_scope_in
 
 
 def product_workspace(attempt, work_order):
@@ -450,8 +450,7 @@ def _private_intake_job_in(c, job_id, *, required=False):
         raise Refused("PRODUCT_JOB_UNBOUND") from exc
     if not isinstance(job, dict) or job.get("job_id") != job_id or not isinstance(job.get("order_id"), str):
         raise Refused("PRODUCT_JOB_UNBOUND")
-    order = c.execute("SELECT launch_scope FROM afo_work_orders WHERE order_id=?", (job.get("order_id"),)).fetchone()
-    return _no_inference_scope(job, order[0] if order is not None else None)
+    return _no_inference_scope(job, launch_scope_in(c, job["order_id"]))
 
 
 def _require_ordinary_reconcile_in(c, job_id):

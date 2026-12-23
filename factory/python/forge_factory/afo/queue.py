@@ -169,7 +169,13 @@ ATTEMPT_EDGES = {
 MIGRATIONS.append("""CREATE TABLE IF NOT EXISTS afo_local_agent_jobs (
  job_id TEXT PRIMARY KEY, order_id TEXT NOT NULL, attempt_id TEXT NOT NULL, role TEXT NOT NULL,
  state TEXT NOT NULL, record TEXT NOT NULL, UNIQUE(attempt_id, role));""")
-MIGRATIONS.append(f"""
+
+# Every ordinary store stops here, at the version main and production use, so old and new code can share it.
+# The two private migrations below are numbered 10 and 11 but belong only to the private prepared queue
+# (PRIVATE_QUEUE_FILENAME), which opts in through Store._migrate(through=...). An ordinary open never applies them.
+# A later ordinary migration therefore needs its own numbering decision: 10 to 19 are taken by private stores.
+ORDINARY_SCHEMA_VERSION = len(MIGRATIONS)
+PRIVATE_MIGRATIONS = [f"""
     ALTER TABLE afo_work_orders ADD COLUMN launch_scope TEXT
       CHECK(launch_scope IS NULL OR launch_scope='{PRIVATE_INTAKE_SCOPE}');
     ALTER TABLE afo_work_orders ADD COLUMN launch_envelope_sha256 TEXT
@@ -207,7 +213,7 @@ MIGRATIONS.append(f"""
     CREATE TRIGGER afo_private_outbox_parked BEFORE INSERT ON afo_commands_outbox
       WHEN EXISTS (SELECT 1 FROM afo_work_orders WHERE order_id=NEW.order_id AND launch_scope IS NOT NULL)
       BEGIN SELECT RAISE(ABORT, 'PRIVATE_PREPARED_ROUTE_FENCED'); END;
-""")
+"""]
 
 
 def _prepared_claim_migration(*, extend_fence=False) -> str:
@@ -392,7 +398,7 @@ def _prepared_claim_migration(*, extend_fence=False) -> str:
     return schema
 
 
-MIGRATIONS.append(_prepared_claim_migration())
+PRIVATE_MIGRATIONS.append(_prepared_claim_migration())
 
 
 def _send_fence_guards(guard):
@@ -887,16 +893,40 @@ def _validate_intake(env: dict, *, repo: Path, approve, ordinary_submission: boo
 # same disk; with 10 s every other writer was one slow fsync away from "database is locked".
 BUSY_TIMEOUT_S = 60
 
-def _reject_private_queue(path):
+def _is_private_queue(path) -> bool:
     if path.name in (PRIVATE_QUEUE_FILENAME, f".{PRIVATE_QUEUE_FILENAME}.pending"):
-        raise QueueError("PRIVATE_PREPARED_ROUTE_REQUIRED")
+        return True
     try:
         os.getxattr(path, PRIVATE_QUEUE_XATTR)
     except OSError as exc:
         if exc.errno not in (errno.ENOENT, errno.ENODATA, errno.ENOTSUP):
             raise QueueError("AUTHORITATIVE_DATABASE_UNAVAILABLE") from exc
-    else:
+        return False
+    return True
+
+
+def _reject_private_queue(path):
+    if _is_private_queue(path):
         raise QueueError("PRIVATE_PREPARED_ROUTE_REQUIRED")
+
+
+def private_schema_in(c) -> bool:
+    """True once a store has the first private migration, whatever its file is called."""
+    return c.execute("SELECT 1 FROM pragma_table_info('afo_work_orders') WHERE name='launch_scope'").fetchone() is not None
+
+
+def _reject_private_schema(c):
+    """A renamed or copied private store loses its file name and attribute, but not its tables."""
+    if private_schema_in(c):
+        raise QueueError("PRIVATE_PREPARED_ROUTE_REQUIRED")
+
+
+def launch_scope_in(c, order_id):
+    """The private scope of an order. An ordinary store has no such column and no such order."""
+    if not private_schema_in(c):
+        return None
+    row = c.execute("SELECT launch_scope FROM afo_work_orders WHERE order_id=?", (order_id,)).fetchone()
+    return row[0] if row is not None else None
 
 
 class Store:
@@ -938,6 +968,7 @@ class Store:
                 c = sqlite3.connect(self.path.absolute().as_uri() + "?mode=ro", uri=True, timeout=15)
                 try:
                     have = c.execute("SELECT MAX(version) FROM afo_schema_version").fetchone()[0]
+                    _reject_private_schema(c)
                 finally:
                     c.close()
                 self._check_existing()
@@ -960,11 +991,20 @@ class Store:
     def _migrate(c, *, through: int | None = None, _settlement_writer=None, _pre_send_writer=None,
                  _unadopted_writer=None, _cancel_writer=None, _cancel_terminal_writer=None) -> None:
         migrations = MIGRATIONS
+        if type(through) is int and through > ORDINARY_SCHEMA_VERSION:
+            # A file only advances from one private version to the next. The first private image is built in memory,
+            # so no ordinary store on disk can be converted.
+            file = c.execute("PRAGMA database_list").fetchone()[2]
+            if file and not (_is_private_queue(Path(file)) and private_schema_in(c)):
+                raise QueueError("PRIVATE_PREPARED_ROUTE_REQUIRED")
+            migrations = [*MIGRATIONS, *PRIVATE_MIGRATIONS]
+        elif through is None:
+            _reject_private_schema(c)
         private_versions = (PRIVATE_SEND_FENCE_VERSION, PRIVATE_ADOPTION_VERSION,
                             PRIVATE_SETTLEMENT_VERSION, PRIVATE_ENDED_SETTLEMENT_VERSION, private_pre_send_schema.VERSION,
                             PRIVATE_UNADOPTED_SETTLEMENT_VERSION, PRIVATE_CANCEL_VERSION, PRIVATE_CANCEL_TERMINAL_VERSION)
         if type(through) is int and through in private_versions:
-            migrations = [*MIGRATIONS, _prepared_claim_migration(extend_fence=True)]
+            migrations.append(_prepared_claim_migration(extend_fence=True))
             if through >= PRIVATE_ADOPTION_VERSION:
                 migrations.append(_private_adoption_migration())
             if through >= PRIVATE_SETTLEMENT_VERSION:
@@ -1131,6 +1171,11 @@ class Store:
                 c.close()
             raise
         c.row_factory = sqlite3.Row
+        try:
+            _reject_private_schema(c)  # before the WAL conversion, which would change a private file
+        except BaseException:
+            c.close()
+            raise
         c.execute("PRAGMA journal_mode=WAL")
         c.execute("PRAGMA synchronous=FULL")
         c.execute(f"PRAGMA busy_timeout={int(BUSY_TIMEOUT_S * 1000)}")
@@ -1252,16 +1297,14 @@ class Store:
             return self._submit_in(c, env, oid, max_queued)
 
     def _submit_in(self, c, env: dict, oid: str, max_queued: int, *, private: bool = False) -> tuple[str, bool]:
-        if private and c is not self._prepared_connection:
+        if private and (c is not self._prepared_connection or not private_schema_in(c)):
             raise QueueError("PRIVATE_PREPARED_ROUTE_REQUIRED")
-        route = PRIVATE_INTAKE_SCOPE if private else None
-        envelope_digest = sha256_bytes(canonical_json(env)) if private else None
-        row = c.execute("SELECT manifest_sha256, launch_scope, launch_envelope_sha256 FROM afo_work_orders WHERE order_id=?",
-                        (oid,)).fetchone()
+        launch = {"launch_scope": PRIVATE_INTAKE_SCOPE,
+                  "launch_envelope_sha256": sha256_bytes(canonical_json(env))} if private else {}
+        row = c.execute("SELECT * FROM afo_work_orders WHERE order_id=?", (oid,)).fetchone()
         if row is not None:
-            if row["launch_scope"] != route or (private and (
-                row["launch_envelope_sha256"] != envelope_digest or row["manifest_sha256"] != env["manifest_sha256"]
-            )):
+            if private and (any(row[key] != value for key, value in launch.items())
+                            or row["manifest_sha256"] != env["manifest_sha256"]):
                 raise QueueError("CONFLICT", oid)
             if row["manifest_sha256"] != env["manifest_sha256"]:
                 raise QueueError(
@@ -1276,8 +1319,8 @@ class Store:
         now = time.time()
         c.execute(
             "INSERT INTO afo_work_orders (order_id, tenant_scope, request_id, manifest_sha256, input_manifest_ref,"
-            " envelope, priority, state, created_utc, created_epoch, launch_scope, launch_envelope_sha256)"
-            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            f" envelope, priority, state, created_utc, created_epoch{''.join(', ' + key for key in launch)})"  # noqa: S608
+            f" VALUES ({','.join('?' * (10 + len(launch)))})",
             (
                 oid,
                 env["tenant_scope"],
@@ -1289,8 +1332,7 @@ class Store:
                 "SUBMITTED",
                 utc_now(),
                 now,
-                route,
-                envelope_digest,
+                *launch.values(),
             ),
         )
         self._event(c, "submitted", oid, payload={"request_id": env["request_id"]})
@@ -1467,13 +1509,13 @@ class Store:
     def next_candidate(self, aging_s: float, now: float | None = None) -> dict | None:
         """FIFO with priority aging; ties retain submission order."""
         with self.tx() as c:
-            return self._next_due_order(c, aging_s, now or time.time(), None)
+            return self._next_due_order(c, aging_s, now or time.time())
 
     @staticmethod
-    def _next_due_order(c, aging_s, now, launch_scope):
+    def _next_due_order(c, aging_s, now):
+        # One store holds either ordinary orders or one private order, never both.
         candidates = c.execute(
-            "SELECT * FROM afo_work_orders WHERE state='QUEUED' AND launch_scope IS ? AND not_before_epoch<=?"
-            " ORDER BY created_epoch", (launch_scope, now)
+            "SELECT * FROM afo_work_orders WHERE state='QUEUED' AND not_before_epoch<=? ORDER BY created_epoch", (now,)
         )
         best = max(candidates, default=None, key=lambda order: (
             PRIORITY[order["priority"]] + (now - order["created_epoch"]) / aging_s, -order["created_epoch"]
@@ -1498,9 +1540,6 @@ class Store:
         ):
             raise QueueError("QUALIFICATION_ADMISSION_REFERENCE_INVALID")
         with self.tx() as c:
-            row = c.execute("SELECT launch_scope FROM afo_work_orders WHERE order_id=?", (oid,)).fetchone()
-            if row is not None and row["launch_scope"] is not None:
-                raise QueueError("PRIVATE_PREPARED_ROUTE_FENCED", oid)
             if not self.fence_ok(c, scope, epoch):
                 raise QueueError("FENCED", f"epoch {epoch} is stale")
             return self._admit_in(c, oid, epoch=epoch, policy_sha256=policy_sha256,
@@ -1722,10 +1761,13 @@ class Store:
         _reject_private_queue(backup)
         _reject_private_queue(target)
         c = sqlite3.connect(backup)
-        ok = c.execute("PRAGMA integrity_check").fetchone()[0]
-        c.close()
-        if ok != "ok":
-            raise QueueError("BACKUP_CORRUPT", ok)
+        try:
+            ok = c.execute("PRAGMA integrity_check").fetchone()[0]
+            if ok != "ok":
+                raise QueueError("BACKUP_CORRUPT", ok)
+            _reject_private_schema(c)
+        finally:
+            c.close()
         if target.exists():
             raise QueueError("RESTORE_TARGET_EXISTS", str(target))  # never overwrite a live store
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -1786,6 +1828,7 @@ class ReadSnapshot(Store):
         try:
             c.execute("PRAGMA query_only=ON")
             c.execute("BEGIN")
+            _reject_private_schema(c)
         except BaseException:
             c.close()
             raise
