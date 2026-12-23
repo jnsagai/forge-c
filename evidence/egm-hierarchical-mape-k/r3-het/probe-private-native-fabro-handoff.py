@@ -1897,6 +1897,7 @@ def rehearse_active_owner_stage(root, primary, peer, instance, data, provider):
     from forge_factory.afo import private_prepared_launch as prepared
     from forge_factory.afo.private_native_dispatch import dispatch_private_native
     from forge_factory.afo.queue import PRIVATE_SCHEDULER_SCOPE
+    from forge_factory.fabro import private_observation as native_observation
     from forge_factory.fabro.private_observation import capture_stage_process, observe_active_stage_process
 
     workspace, detail, worker, intent, epoch, native, manifests = data
@@ -1952,13 +1953,12 @@ def rehearse_active_owner_stage(root, primary, peer, instance, data, provider):
                 sidecar = db.with_name(db.name + suffix)
                 state[str(sidecar)] = path_state(sidecar)
                 assert state[str(sidecar)] is None, "Unexpected protected database sidecar"
-        for path in sorted(workspace.rglob("*")):
-            state[str(path)] = path_state(path)
-        for path in sorted((detail / "stages").rglob("*")):
-            state[str(path)] = path_state(path)
+        for directory in (workspace, detail / "stages", root / "authority", root / "intake", queue_path.parent, journal.parent):
+            for path in sorted(directory.rglob("*")):
+                state[str(path)] = path_state(path)
         return state
 
-    def observe_owned(pin):
+    def observe_owned(pin, *, expected_after=None, source=REPO_ROOT):
         before = fingerprint()
         connect = prepared._private_connection
         original_install = product_job._install_private_record
@@ -1975,10 +1975,77 @@ def rehearse_active_owner_stage(root, primary, peer, instance, data, provider):
                  patch.object(prepared._ParkedIntake, "clear_cold_queue_rollback", refuse_write), \
                  patch.object(prepared._PrivateJournal, "clear_cold_rollback", refuse_write), \
                  patch.object(product_job, "_install_private_record", refuse_write):
-                return prepared._confirm_prepared_native(*params, adopt=True, project_stage_adoption=True,
-                                                         active_stage_process=pin)
+                return prepared._confirm_prepared_native(root, source, envelope, FIXTURE_WORKER_GRANT,
+                                                         adopt=True, project_stage_adoption=True, active_stage_process=pin)
         finally:
-            assert product_job._install_private_record is original_install and fingerprint() == before
+            assert product_job._install_private_record is original_install
+            assert fingerprint() == (before if expected_after is None else expected_after())
+
+    refusals = {}
+
+    def reject_owned(name, codes, pin, **kwargs):
+        try:
+            reply = observe_owned(pin, **kwargs)
+        except Refused as exc:
+            reason = exc.code
+        else:
+            assert reply["status"] == "SETTLEMENT_REQUIRED" and "active_stage_observation_sha256" not in reply, reply
+            reason = reply["reason"]
+        assert reason in codes, (name, reason, codes)
+        refusals[name] = reason
+
+    @contextmanager
+    def substitute(path, kind):
+        assert path.is_relative_to(root) and path.exists() and not path.is_symlink()
+        original = path.with_name(path.name + ".fixture-held")
+        assert not original.exists()
+        path.rename(original)
+        try:
+            if kind == "file":
+                shutil.copy2(original, path)
+            elif kind == "directory":
+                shutil.copytree(original, path, symlinks=True)
+            else:
+                assert kind == "missing"
+            yield
+        finally:
+            if path.is_dir():
+                shutil.rmtree(path)
+            elif path.exists():
+                path.unlink()
+            original.rename(path)
+
+    @contextmanager
+    def change_revision(path):
+        original = path.stat()
+        os.utime(path, ns=(original.st_atime_ns, original.st_mtime_ns + 1_000_000))
+        try:
+            yield
+        finally:
+            os.utime(path, ns=(original.st_atime_ns, original.st_mtime_ns))
+
+    def reject_during_observation(name, change, pin):
+        snapshots = []
+        original = native_observation.observe_active_stage_process
+        with ExitStack() as disturbance:
+            def disturbed(*args, **kwargs):
+                assert not snapshots
+                disturbance.enter_context(change)
+                snapshots.append(fingerprint())
+                return original(*args, **kwargs)
+
+            with patch.object(native_observation, "observe_active_stage_process", disturbed):
+                reject_owned(name, {"PRIVATE_FABRO_ACTIVE_STAGE_AUTHORITY_UNPROVEN"}, pin,
+                             expected_after=lambda: snapshots[0])
+
+    @contextmanager
+    def revoke(path, authorization):
+        assert not path.exists()
+        path.write_text(authorization + "\n")
+        try:
+            yield
+        finally:
+            path.unlink()
 
     with (detail / "acceptance.lock").open("rb") as gate:
         fcntl.flock(gate, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -2029,6 +2096,128 @@ def rehearse_active_owner_stage(root, primary, peer, instance, data, provider):
             finally:
                 wrong.terminate()
         assert fingerprint() == before
+        custody_refusal = product_job._STAGE_ADOPTION_REFUSED
+        with substitute(c4_path, "missing"):
+            reject_owned("missing-c4", {custody_refusal}, pin)
+        reject_during_observation("same-byte-c4-replacement", substitute(c4_path, "file"), pin)
+        reject_during_observation("same-inode-c4-revision", change_revision(c4_path), pin)
+        reject_during_observation("named-run-directory-replacement", substitute(c4_path.parent, "directory"), pin)
+        with substitute(queue_path, "file"):
+            reject_owned("queue-replacement", {prepared._QUEUE_CUSTODY, prepared.INPUT_CHANGED}, pin)
+        with substitute(journal, "file"):
+            reject_owned("cre-journal-replacement", {prepared.JOURNAL_UNVERIFIED, prepared.INPUT_CHANGED}, pin)
+        with revoke(root / "authority/product/revoked.txt", envelope["authorization_ref"]):
+            reject_owned("product-revocation", {"AUTH_REVOKED", prepared.AUTHORITY_CHANGED}, pin)
+        with revoke(root / "authority/revoked.txt", FIXTURE_WORKER_GRANT):
+            reject_owned("worker-revocation", {"AUTH_REVOKED", prepared.AUTHORITY_CHANGED, "PREFLIGHT_COHORT_AFO_POLICY_CHANGED"}, pin)
+        reject_owned("source-identity-drift", {prepared.INPUT_CHANGED}, pin, source=workspace)
+        original_intent = intent.path.read_bytes()
+        changed_intent = json.loads(original_intent)
+        changed_intent["epoch"] += 1
+        try:
+            intent.path.write_bytes(canonical(changed_intent))
+            reject_owned("operations-epoch-drift", {prepared.AUTHORITY_CHANGED}, pin)
+        finally:
+            intent.path.write_bytes(original_intent)
+        original_product_grant = prepared._verify_product_grant
+        expired_product_calls = []
+
+        def expired_product(envelope, files, *, capture, now=None):
+            grant = json.loads(files[f"{envelope['authorization_ref']}.json"])
+            expiry = datetime.fromisoformat(grant["expires_utc"])
+            expired_product_calls.append(expiry)
+            return original_product_grant(envelope, files, capture=capture, now=expiry)
+
+        with patch.object(prepared, "_verify_product_grant", expired_product):
+            reject_owned("product-grant-expiry", {prepared.AUTHORITY_CHANGED, "AUTH_NOT_CURRENT"}, pin)
+        assert len(expired_product_calls) == 1
+        grant = json.loads((root / "authority" / f"{FIXTURE_WORKER_GRANT}.json").read_bytes())
+        worker_expiry = datetime.fromisoformat(grant["expires_utc"])
+
+        class WorkerExpiryClock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return worker_expiry.astimezone(tz or UTC)
+
+        with patch.object(swe3_preflight_cohort, "datetime", WorkerExpiryClock):
+            reject_owned("worker-grant-expiry", {"PREFLIGHT_COHORT_AFO_POLICY_CHANGED", "AUTH_NOT_CURRENT", "PREFLIGHT_COHORT_EXPIRED"}, pin)
+        actual_argv = swe3_order.stage_argv(detail, "intake", render_context=swe3_order.graph_render_context(native["profile"]),
+                                            private_preflight=True)
+        with subprocess.Popen(actual_argv, cwd=workspace, env=os.environ.copy(),
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as independent:
+            try:
+                independent_pin = capture_stage_process(independent.pid, workspace)
+                assert independent_pin.command_sha256 == pin.command_sha256 and independent_pin.executable_id == pin.executable_id
+                reject_owned("matching-argv-independent-process", {"PRIVATE_FABRO_ACTIVE_STAGE_AUTHORITY_UNPROVEN"}, independent_pin)
+            finally:
+                independent.terminate()
+        peer_pin = replace(pin, pid=peer[0].pid)
+        reject_owned("peer-server-pid", {"PRIVATE_FABRO_ACTIVE_STAGE_AUTHORITY_UNPROVEN"}, peer_pin)
+        original_events = native_observation._read_terminal_events
+        event_reads = 0
+
+        def changed_second_events(*args, **kwargs):
+            nonlocal event_reads
+            events = original_events(*args, **kwargs)
+            event_reads += 1
+            if event_reads == 2:
+                assert events
+                events = [*events[:-1], {**events[-1], "qualification_drift": True}]
+            return events
+
+        with patch.object(native_observation, "_read_terminal_events", changed_second_events):
+            reject_owned("event-drift", {"PRIVATE_FABRO_ACTIVE_STAGE_UNPROVEN"}, pin)
+        assert event_reads == 2
+        original_observer = native_observation.observe_active_stage_process
+
+        def stale_result(*args, **kwargs):
+            observed = original_observer(*args, **kwargs)
+            run = replace(observed.stage.run, observed_monotonic=time.monotonic() - 2,
+                          observed_boottime=time.clock_gettime(time.CLOCK_BOOTTIME) - 2)
+            return replace(observed, stage=replace(observed.stage, run=run))
+
+        with patch.object(native_observation, "observe_active_stage_process", stale_result):
+            reject_owned("post-observer-stale", {"PRIVATE_LAUNCH_OBSERVATION_STALE"}, pin)
+        cutoff_time = datetime.fromtimestamp(record["expires_epoch_ms"] / 1000, UTC)
+        class FixtureCutoffClock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return cutoff_time.astimezone(tz or UTC)
+
+        callbacks = 0
+
+        def expire_second_callback(*args, authorize_read, **kwargs):
+            def callback():
+                nonlocal callbacks
+                callbacks += 1
+                if callbacks == 2:
+                    with patch.object(prepared, "datetime", FixtureCutoffClock):
+                        return authorize_read()
+                return authorize_read()
+            return original_observer(*args, authorize_read=callback, **kwargs)
+
+        with patch.object(native_observation, "observe_active_stage_process", expire_second_callback):
+            reject_owned("second-callback-expiry", {"PRIVATE_FABRO_ACTIVE_STAGE_AUTHORITY_UNPROVEN"}, pin)
+        assert callbacks == 2
+        actual_digest = prepared.digest
+        crossed = False
+
+        class FinalCutoffClock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return cutoff_time.astimezone(tz or UTC) if crossed else datetime.now(tz)
+
+        def digest_then_expire(value):
+            nonlocal crossed
+            result = actual_digest(value)
+            if isinstance(value, dict) and value.get("schema") == "forge-c/private-active-stage-observation/1":
+                crossed = True
+            return result
+
+        with patch.object(prepared, "digest", digest_then_expire), patch.object(prepared, "datetime", FinalCutoffClock):
+            reject_owned("final-cutoff-crossing", {prepared.EXPIRED}, pin)
+        assert crossed
+        before = fingerprint()
         immutable_paths = [str(path) for path in (*private_dbs, *manifests.values(), c4_path)]
         immutable_paths.extend(str(db.with_name(db.name + suffix)) for db in private_dbs
                                for suffix in ("-journal", "-wal", "-shm"))
@@ -2070,7 +2259,8 @@ def rehearse_active_owner_stage(root, primary, peer, instance, data, provider):
             "protected_read_only": True, "wrong_process_refused": True, "completed_stage_refused": True,
             "held_original_reservation": True, "terminal_protected_unchanged": True,
             "native_run_event_sha256": terminal_proof.terminal.run_event_sha256,
-            "native_intake_event_sha256": terminal_proof.terminal.intake.event_sha256}
+            "native_intake_event_sha256": terminal_proof.terminal.intake.event_sha256,
+            "joined_negative_refusals": refusals}
 
 
 def rehearse_private_claim(root, primary, peer, instance, data, *, book_product=False, dispatch_intent=None,
