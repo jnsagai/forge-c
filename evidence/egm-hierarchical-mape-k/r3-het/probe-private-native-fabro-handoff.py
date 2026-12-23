@@ -1803,7 +1803,7 @@ def replay_private_stop_offline(root, envelope, intent, native, primary):
 
 def select_active_intake_process(instance, workspace, detail, profile_id):
     """Select only an exact native Python stage descended from our private server."""
-    from forge_factory.fabro.private_observation import capture_stage_process, _stage_ancestor_record
+    from forge_factory.fabro.private_observation import capture_stage_process, _stage_ancestor_record, _bounded_proc_read
 
     argv = swe3_order.stage_argv(detail, "intake", render_context=swe3_order.graph_render_context(profile_id),
                                 private_preflight=True)
@@ -1826,6 +1826,7 @@ def select_active_intake_process(instance, workspace, detail, profile_id):
         pending = [(original, 0)]
         visited = set()
         matches = []
+        incomplete = False
         while pending:
             budget()
             pinned, depth = pending.pop(0)
@@ -1843,40 +1844,45 @@ def select_active_intake_process(instance, workspace, detail, profile_id):
                     budget()
                     if index > 64:
                         raise RuntimeError("Private thread observation limit exceeded")
-                    try:
-                        with (thread / "children").open("rb") as stream:
-                            data = stream.read(4097)
-                        if len(data) > 4096:
-                            raise RuntimeError("Private child observation limit exceeded")
-                        children.update(map(int, data.split()))
-                    except FileNotFoundError:
-                        continue
+                    with (thread / "children").open("rb") as stream:
+                        data = stream.read(4097)
+                    if len(data) > 4096:
+                        raise RuntimeError("Private child observation limit exceeded")
+                    children.update(map(int, data.split()))
                 if _stage_ancestor_record(pid) != pinned:
                     raise RuntimeError("Private descendant identity changed")
                 if len({record[0] for record, _ in pending} | visited | children) > 65:
                     raise RuntimeError("Private descendant observation limit exceeded")
                 for child in sorted(children):
                     budget()
-                    try:
-                        record = _stage_ancestor_record(child)
-                    except (FileNotFoundError, ProcessLookupError):
-                        continue
+                    record = _stage_ancestor_record(child)
                     if record[1] != pid:
                         raise RuntimeError("Private child ancestry changed")
                     pending.append((record, depth + 1))
                 if depth:
+                    command = _bounded_proc_read(Path(f"/proc/{pid}/cmdline"), 65536)
+                    if _stage_ancestor_record(pid) != pinned:
+                        raise RuntimeError("Private selected process identity changed")
+                    if hashlib.sha256(command).hexdigest() != expected:
+                        continue
                     pin = capture_stage_process(pid, workspace)
                     if _stage_ancestor_record(pid) != pinned:
                         raise RuntimeError("Private selected process identity changed")
                     if (pin.command_sha256 == expected and pin.executable_id == (image.st_dev, image.st_ino)
                             and pin.workspace_id == (cwd.st_dev, cwd.st_ino)):
                         matches.append(pin)
-            except (FileNotFoundError, ProcessLookupError, Refused):
-                continue
+            except (FileNotFoundError, ProcessLookupError, ValueError, Refused):
+                # A child can exit while /proc is being sampled. Discard the
+                # complete traversal rather than accepting a partial inventory.
+                incomplete = True
+                break
         budget()
         if _stage_ancestor_record(instance.pid) != original:
             raise RuntimeError("Private root process identity changed")
         budget()
+        if incomplete:
+            time.sleep(0.1)
+            continue
         if len(matches) > 1:
             raise RuntimeError("Private active stage selection is ambiguous")
         if matches:
