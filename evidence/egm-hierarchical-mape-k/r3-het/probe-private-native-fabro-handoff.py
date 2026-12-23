@@ -1945,10 +1945,10 @@ def rehearse_active_owner_stage(root, primary, peer, instance, data, provider):
                 return None
             content = os.readlink(path) if path.is_symlink() else sha256_file(path) if path.is_file() else None
             attributes = tuple(sorted((name, sha256_bytes(os.getxattr(path, name, follow_symlinks=False)))
-                                      for name in os.listxattr(path, follow_symlinks=False))) if path in private_dbs else ()
+                                      for name in os.listxattr(path, follow_symlinks=False))) if path in (*private_dbs, root) else ()
             return (info.st_dev, info.st_ino, info.st_mode, info.st_uid, info.st_nlink,
                     info.st_size, info.st_ctime_ns, info.st_mtime_ns, content, attributes)
-        state = {str(path): path_state(path) for path in (*private_dbs, *manifests.values(),
+        state = {str(path): path_state(path) for path in (root, *private_dbs, *manifests.values(),
                  detail / "status.json", detail / "floor-progress.json", detail / "stages", c4_path)}
         for db in private_dbs:
             for suffix in ("-journal", "-wal", "-shm"):
@@ -2041,18 +2041,28 @@ def rehearse_active_owner_stage(root, primary, peer, instance, data, provider):
 
     def reject_during_observation(name, change, pin):
         snapshots = []
+        callbacks = 0
         original = native_observation.observe_active_stage_process
         pre_call = fingerprint()
         with ExitStack() as disturbance:
-            def disturbed(*args, **kwargs):
-                assert not snapshots and fingerprint() == pre_call
-                disturbance.enter_context(change)
-                snapshots.append(fingerprint())
-                return original(*args, **kwargs)
+            def disturbed(*args, authorize_read, **kwargs):
+                def callback():
+                    nonlocal callbacks
+                    callbacks += 1
+                    if callbacks == 2:
+                        assert not snapshots and fingerprint() == pre_call
+                        disturbance.enter_context(change)
+                        snapshots.append(fingerprint())
+                    return authorize_read()
+                return original(*args, authorize_read=callback, **kwargs)
+
+            def expected_disturbance():
+                assert callbacks == 2 and len(snapshots) == 1, (name, callbacks)
+                return snapshots[0]
 
             with patch.object(native_observation, "observe_active_stage_process", disturbed):
                 reject_owned(name, {"PRIVATE_FABRO_ACTIVE_STAGE_AUTHORITY_UNPROVEN"}, pin,
-                             expected_after=lambda: snapshots[0])
+                             expected_after=expected_disturbance)
 
     @contextmanager
     def revoke(path, authorization):
@@ -2174,8 +2184,16 @@ def rehearse_active_owner_stage(root, primary, peer, instance, data, provider):
         with patch.object(prepared, "_verify_product_grant", expired_product):
             reject_owned("product-grant-expiry", {prepared.AUTHORITY_CHANGED, "AUTH_NOT_CURRENT"}, pin)
         assert len(expired_product_calls) == 1
-        reject_during_observation("product-grant-expiry-at-observer", patch.object(prepared, "_verify_product_grant", expired_product), pin)
-        assert len(expired_product_calls) == 2
+        product_expiry = expired_product_calls[0]
+
+        class ProductExpiryClock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return product_expiry.astimezone(tz or UTC)
+
+        # The owner recheck uses the captured product cutoff, not a second
+        # signature evaluation. Advance the clock only at its second callback.
+        reject_during_observation("owner-window-expiry-at-product-grant-end", patch.object(prepared, "datetime", ProductExpiryClock), pin)
         grant = json.loads((root / "authority" / f"{FIXTURE_WORKER_GRANT}.json").read_bytes())
         worker_expiry = datetime.fromisoformat(grant["expires_utc"])
 
@@ -2194,7 +2212,20 @@ def rehearse_active_owner_stage(root, primary, peer, instance, data, provider):
             try:
                 independent_pin = capture_stage_process(independent.pid, workspace)
                 assert independent_pin.command_sha256 == pin.command_sha256 and independent_pin.executable_id == pin.executable_id
-                reject_owned("matching-argv-independent-process", {"PRIVATE_FABRO_ACTIVE_STAGE_AUTHORITY_UNPROVEN"}, independent_pin)
+                actual_ancestry = native_observation._stage_ancestry
+                ancestry_refusals = []
+
+                def prove_ancestry_refusal(observed_instance, process):
+                    assert independent.poll() is None and observed_instance == instance and process == independent_pin
+                    try:
+                        return actual_ancestry(observed_instance, process)
+                    except ValueError as exc:
+                        ancestry_refusals.append(str(exc))
+                        raise
+
+                with patch.object(native_observation, "_stage_ancestry", prove_ancestry_refusal):
+                    reject_owned("matching-argv-independent-process", {"PRIVATE_FABRO_ACTIVE_STAGE_AUTHORITY_UNPROVEN"}, independent_pin)
+                assert ancestry_refusals == ["Original Fabro server is not a stage ancestor"] and independent.poll() is None
             finally:
                 independent.terminate()
         peer_workspace = Path(os.readlink(f"/proc/{peer[0].pid}/cwd"))
@@ -2271,6 +2302,7 @@ def rehearse_active_owner_stage(root, primary, peer, instance, data, provider):
         immutable_paths.extend(str(db.with_name(db.name + suffix)) for db in private_dbs
                                for suffix in ("-journal", "-wal", "-shm"))
         terminal_protected = {path: before[path] for path in immutable_paths}
+        root_custody = before[str(root)][:4] + (before[str(root)][9],)
         fcntl.flock(gate, fcntl.LOCK_UN)
 
     def terminal():
@@ -2294,6 +2326,7 @@ def rehearse_active_owner_stage(root, primary, peer, instance, data, provider):
     assert terminal_proof.terminal.run_event_sha256 == digest(run_completed)
     after_terminal = fingerprint()
     assert {path: after_terminal[path] for path in immutable_paths} == terminal_protected
+    assert after_terminal[str(root)][:4] + (after_terminal[str(root)][9],) == root_custody
     with closing(sqlite3.connect(f"{queue_path.as_uri()}?mode=ro", uri=True)) as db:
         final_ownership, = db.execute("SELECT resource,holder,epoch FROM afo_resource_ownership").fetchall()
     assert final_ownership == ownership
