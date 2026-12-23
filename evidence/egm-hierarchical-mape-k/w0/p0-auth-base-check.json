@@ -73,27 +73,17 @@
     "waiver_roots": [
       {
         "exists": true,
-        "is_dir": true,
-        "mode": "0o2700",
-        "owner": "<forge-c account>",
-        "owner_is_self": true,
         "private": true,
-        "root": "/mnt/data/forge-c-cpu-qualification",
-        "setgid": true
+        "root": "/mnt/data/forge-c-cpu-qualification"
       },
       {
         "exists": true,
-        "is_dir": true,
-        "mode": "0o2700",
-        "owner": "<forge-c account>",
-        "owner_is_self": true,
         "private": true,
-        "root": "/mnt/data/forge-c-egm-qualification-20261218",
-        "setgid": true
+        "root": "/mnt/data/forge-c-egm-qualification-20261218"
       }
     ]
   },
-  "note": "The one unit flagged as found is a transient unit left by the PR #60 test run of 2026-12-19 (fixture paths under the qualification base's scratch/mode0700-tests); every path it names is a test fixture. Named as a qualification unit, P0 passes. The list of unit names is not published. The counts and the digest of the full report remain.",
+  "note": "The one unit flagged as found is a transient unit left by the PR #60 test run of 2026-12-19 (fixture paths under the qualification base's scratch/mode0700-tests); every path it names is a test fixture. Named as a qualification unit, P0 passes. The unit names and the details of each root are not published. The counts and the digest of the full report remain.",
   "with_the_test_unit_named_qualification": {
     "counts": {
       "allowed": 5,
@@ -113,23 +103,13 @@
     "waiver_roots": [
       {
         "exists": true,
-        "is_dir": true,
-        "mode": "0o2700",
-        "owner": "<forge-c account>",
-        "owner_is_self": true,
         "private": true,
-        "root": "/mnt/data/forge-c-cpu-qualification",
-        "setgid": true
+        "root": "/mnt/data/forge-c-cpu-qualification"
       },
       {
         "exists": true,
-        "is_dir": true,
-        "mode": "0o2700",
-        "owner": "<forge-c account>",
-        "owner_is_self": true,
         "private": true,
-        "root": "/mnt/data/forge-c-egm-qualification-20261218",
-        "setgid": true
+        "root": "/mnt/data/forge-c-egm-qualification-20261218"
       }
     ]
   }

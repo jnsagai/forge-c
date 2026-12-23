@@ -1,6 +1,6 @@
 # Commit ids cited in this evidence
 
-Some reports cite commits that a reader of this repository cannot fetch, because the work was rebased or because a test ran on a private merge of two drafts. This page lists them. An equivalent is given only where the published commit has exactly the same patch (`git patch-id --stable`). The other ids are historical names, and nothing here replaces them.
+Some reports cite commits that a reader of this repository cannot fetch, because the work was rebased or because a test ran on a private merge of two drafts. This page lists them. An equivalent is given only where the published commit has exactly the same patch (`git patch-id --stable`). Its parent, and so its full tree, can differ from the tree that was tested or reviewed. The other ids are historical names, and nothing here replaces them.
 
 ## Same patch, published under another id
 
@@ -47,6 +47,9 @@ Some reports cite commits that a reader of this repository cannot fetch, because
 | `dc43e4230fe1625ed6c0227817109e4c3459a4c2` | `65d98752d0ca9ff5def8b260c609f4c36c8705bb` | `private-terminal-evidence-review.md`, `private-terminal-evidence.md` |
 | `fc733c5c07b91b6341c11c5875970c30cadaff22` | `e0c6e84d9bbd58b6e627cdb81388ff58a6698a82` | `private-fabro-claim-review.md` |
 | `fe71b38ffac4f0b09caf9895c4d11ef204fa1d64` | `1b64b1c61e62ddb345853d6b802907155718c305` | `private-fabro-journal-review.md`, `private-queue-admission-review.md`, `private-fabro-journal.md` |
+| `89467254` | `22ff47af33631fbe8cf714f1dfc0f45b4c3ae14c` | Corrected in the reports |
+| `630156493428d4607ee385f1fe21bad047d3869b` | `f8371a674e7ade86ec35e5edbdcc1aa1ae0c39f5` | `private-dispatch-intent-review.md` |
+| `085129970e4803cdb684ac8fb181a6cdc1a01355` | `7f34918fd227554f9735298b8435a7a05fea1329` | `private-launch-stage9.md` |
 
 ## Not published
 
@@ -124,6 +127,7 @@ These are local test commits, mostly merges of the two drafts that later became 
 | `2c523d6aa4ea4be9f42e1c827aad9ca8d9ae910d` | `targeted-review.md` |
 | `1ee2c4f17d333a80cb88aac91802f399405d5a42` | `targeted-review.md` |
 | `b268502d091208c6afa32bbe93cc42d57c53fb37` | `targeted-review.md` |
+| `169309627081ac9c0db78c54cbf994be16c5a03a` | `cia-review-path.md` |
 
 ## Commits of other repositories
 
