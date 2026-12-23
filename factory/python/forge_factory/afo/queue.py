@@ -915,10 +915,20 @@ def private_schema_in(c) -> bool:
     return c.execute("SELECT 1 FROM pragma_table_info('afo_work_orders') WHERE name='launch_scope'").fetchone() is not None
 
 
-def _reject_private_schema(c):
-    """A renamed or copied private store loses its file name and attribute, but not its tables."""
+def _require_ordinary_schema(c):
+    """A renamed or copied private store loses its file name and attribute, but not its tables or version.
+
+    Both reads return no row for an ordinary store, so they cost a bounded snapshot nothing."""
     if private_schema_in(c):
         raise QueueError("PRIVATE_PREPARED_ROUTE_REQUIRED")
+    try:
+        later = c.execute("SELECT version FROM afo_schema_version WHERE version>? LIMIT 1", (ORDINARY_SCHEMA_VERSION,)).fetchone()
+    except sqlite3.OperationalError as exc:
+        if "no such table" not in str(exc):
+            raise
+        return  # a new or foreign file; the caller's own checks decide
+    if later is not None:
+        raise QueueError("AFO_SCHEMA_VERSION_UNSUPPORTED", str(later[0]))
 
 
 def launch_scope_in(c, order_id):
@@ -968,7 +978,7 @@ class Store:
                 c = sqlite3.connect(self.path.absolute().as_uri() + "?mode=ro", uri=True, timeout=15)
                 try:
                     have = c.execute("SELECT MAX(version) FROM afo_schema_version").fetchone()[0]
-                    _reject_private_schema(c)
+                    _require_ordinary_schema(c)
                 finally:
                     c.close()
                 self._check_existing()
@@ -999,7 +1009,7 @@ class Store:
                 raise QueueError("PRIVATE_PREPARED_ROUTE_REQUIRED")
             migrations = [*MIGRATIONS, *PRIVATE_MIGRATIONS]
         elif through is None:
-            _reject_private_schema(c)
+            _require_ordinary_schema(c)
         private_versions = (PRIVATE_SEND_FENCE_VERSION, PRIVATE_ADOPTION_VERSION,
                             PRIVATE_SETTLEMENT_VERSION, PRIVATE_ENDED_SETTLEMENT_VERSION, private_pre_send_schema.VERSION,
                             PRIVATE_UNADOPTED_SETTLEMENT_VERSION, PRIVATE_CANCEL_VERSION, PRIVATE_CANCEL_TERMINAL_VERSION)
@@ -1172,7 +1182,7 @@ class Store:
             raise
         c.row_factory = sqlite3.Row
         try:
-            _reject_private_schema(c)  # before the WAL conversion, which would change a private file
+            _require_ordinary_schema(c)  # before the WAL conversion, which would change a private file
         except BaseException:
             c.close()
             raise
@@ -1748,9 +1758,12 @@ class Store:
         src = self.connect()
         try:
             out = sqlite3.connect(dest)
-            src.backup(out)
-            ok = out.execute("PRAGMA integrity_check").fetchone()[0]
-            out.close()
+            try:
+                _require_ordinary_schema(out)  # an existing private copy is never overwritten
+                src.backup(out)
+                ok = out.execute("PRAGMA integrity_check").fetchone()[0]
+            finally:
+                out.close()
         finally:
             src.close()
         dest.chmod(0o600)
@@ -1765,7 +1778,7 @@ class Store:
             ok = c.execute("PRAGMA integrity_check").fetchone()[0]
             if ok != "ok":
                 raise QueueError("BACKUP_CORRUPT", ok)
-            _reject_private_schema(c)
+            _require_ordinary_schema(c)
         finally:
             c.close()
         if target.exists():
@@ -1827,8 +1840,8 @@ class ReadSnapshot(Store):
         c.set_progress_handler(lambda: int(time.monotonic() > self.deadline), 1000)
         try:
             c.execute("PRAGMA query_only=ON")
+            _require_ordinary_schema(c)  # before BEGIN: the snapshot still starts at the caller's first read
             c.execute("BEGIN")
-            _reject_private_schema(c)
         except BaseException:
             c.close()
             raise

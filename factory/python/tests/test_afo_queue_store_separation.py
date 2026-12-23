@@ -157,6 +157,49 @@ def test_renamed_private_store_is_refused_by_every_ordinary_open_and_unchanged(t
     assert not (tmp_path / "restored").exists() and not (tmp_path / "copy.sqlite3").exists()
 
 
+@pytest.mark.parametrize("case", ["scope_columns_dropped", "later_version_recorded", "orders_table_dropped"])
+def test_store_that_records_a_later_version_is_refused_without_its_private_columns(tmp_path, case):
+    path = tmp_path / "damaged.sqlite3"
+    if case == "later_version_recorded":
+        queue.Store(path)
+    else:
+        path.write_bytes(_private_image(11))
+    with closing(sqlite3.connect(path, isolation_level=None)) as c:
+        c.execute("PRAGMA journal_mode=DELETE")
+        if case == "later_version_recorded":
+            c.execute("INSERT INTO afo_schema_version VALUES (10,'fixture'),(11,'fixture')")
+        else:
+            for kind, name in c.execute("SELECT type,name FROM sqlite_schema WHERE type IN ('trigger','view')").fetchall():
+                c.execute(f"DROP {kind} {name}")
+            if case == "orders_table_dropped":
+                c.execute("DROP TABLE afo_work_orders")
+            else:
+                c.execute("ALTER TABLE afo_work_orders DROP COLUMN launch_envelope_sha256")
+                c.execute("ALTER TABLE afo_work_orders DROP COLUMN launch_scope")
+    before = path.read_bytes()
+    for attempt in (lambda: queue.Store(path), lambda: queue.Store(path, must_exist=True),
+                    lambda: queue.ReadSnapshot(path).__enter__(), lambda: queue.Store.restore(path, tmp_path / "restored")):
+        with pytest.raises(queue.QueueError, match="^AFO_SCHEMA_VERSION_UNSUPPORTED:1[01]$"):
+            attempt()
+    assert path.read_bytes() == before
+
+
+def test_backup_never_replaces_a_renamed_private_store(tmp_path):
+    copy = tmp_path / "copy.sqlite3"
+    copy.write_bytes(_private_image(11))
+    before = copy.read_bytes()
+    with pytest.raises(queue.QueueError, match=ROUTE):
+        queue.Store(tmp_path / "ordinary.sqlite3").backup(copy)
+    assert copy.read_bytes() == before
+
+
+def test_snapshot_still_starts_at_the_first_read(tmp_path):
+    store = queue.Store(tmp_path / "ordinary.sqlite3")
+    with queue.ReadSnapshot(store.path, max_rows=1) as snapshot:
+        store.set_control("paused", "1", "fixture", "fixture")
+        assert snapshot.control() == {"paused": "1"}  # and the opening check used none of the row bound
+
+
 @pytest.mark.parametrize("name", ["conductor.sqlite3", queue.PRIVATE_QUEUE_FILENAME])
 @pytest.mark.parametrize("through", (10, 11, 12, 13))
 def test_ordinary_store_cannot_be_converted_to_a_private_one(tmp_path, name, through):

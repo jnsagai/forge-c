@@ -1368,7 +1368,7 @@ def offline_booking(parked, tmp_path, monkeypatch):
     shutil.copyfile(parked.path, path)
     with pytest.raises(queue.QueueError, match="^PRIVATE_PREPARED_ROUTE_REQUIRED$"):
         queue.Store(path)
-    monkeypatch.setattr(queue, "_reject_private_schema", lambda c: None)
+    monkeypatch.setattr(queue, "_require_ordinary_schema", lambda c: None)
     return queue.Store(path, must_exist=True), booking
 
 
