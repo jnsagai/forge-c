@@ -1800,6 +1800,218 @@ def replay_private_stop_offline(root, envelope, intent, native, primary):
     return {"private_stop_offline_replay": True}
 
 
+
+def select_active_intake_process(instance, workspace, detail, profile_id):
+    """Select only an exact native Python stage descended from our private server."""
+    from forge_factory.fabro.private_observation import capture_stage_process
+
+    argv = swe3_order.stage_argv(detail, "intake", render_context=swe3_order.graph_render_context(profile_id),
+                                private_preflight=True)
+    expected = hashlib.sha256(b"\0".join(os.fsencode(arg) for arg in argv) + b"\0").hexdigest()
+    image = os.stat(argv[0])
+    cwd = workspace.stat()
+    start = time.monotonic()
+    boot = time.clock_gettime(time.CLOCK_BOOTTIME)
+    while time.monotonic() - start < 6 and time.clock_gettime(time.CLOCK_BOOTTIME) - boot < 6:
+        pending = [(instance.pid, 0)]
+        visited = set()
+        matches = []
+        while pending:
+            pid, depth = pending.pop(0)
+            if pid in visited:
+                continue
+            visited.add(pid)
+            if (len(visited) > 65 or depth > 8 or time.monotonic() - start >= 6
+                    or time.clock_gettime(time.CLOCK_BOOTTIME) - boot >= 6):
+                raise RuntimeError("Private descendant observation limit exceeded")
+            try:
+                threads = list(Path(f"/proc/{pid}/task").iterdir())
+                if len(threads) > 64:
+                    raise RuntimeError("Private thread observation limit exceeded")
+                children = set()
+                for thread in threads:
+                    try:
+                        with (thread / "children").open("rb") as stream:
+                            data = stream.read(4097)
+                        if len(data) > 4096:
+                            raise RuntimeError("Private child observation limit exceeded")
+                        children.update(map(int, data.split()))
+                    except FileNotFoundError:
+                        continue
+                pending.extend((child, depth + 1) for child in sorted(children))
+                if len({child for child, _ in pending} | visited) > 65:
+                    raise RuntimeError("Private descendant observation limit exceeded")
+                if depth:
+                    pin = capture_stage_process(pid, workspace)
+                    if (pin.command_sha256 == expected and pin.executable_id == (image.st_dev, image.st_ino)
+                            and pin.workspace_id == (cwd.st_dev, cwd.st_ino)):
+                        matches.append(pin)
+            except (FileNotFoundError, ProcessLookupError, Refused):
+                continue
+        if len(matches) > 1:
+            raise RuntimeError("Private active stage selection is ambiguous")
+        if matches:
+            return matches[0]
+        time.sleep(0.1)
+    raise TimeoutError("Private native stage process was not observed")
+
+
+def rehearse_active_owner_stage(root, primary, peer, instance, data, provider):
+    """Exercise C5 with real timestamps and an actual adopted private intake command."""
+    from forge_factory.afo import private_prepared_launch as prepared
+    from forge_factory.afo.private_native_dispatch import dispatch_private_native
+    from forge_factory.afo.queue import PRIVATE_SCHEDULER_SCOPE
+    from forge_factory.fabro.private_observation import capture_stage_process, observe_active_stage_process
+
+    workspace, detail, worker, intent, epoch, native, manifests = data
+    jar = next((root / "data/toolchains/plantuml").glob("*.jar"))
+    journal = initialize_claim_journal_store(root).path
+    envelope, _, _, _, cutoff = signed_intake(root, detail, worker, intent, epoch, native, instance, jar,
+        enroll_worker=True, claim_journal=journal, cutoff_seconds=600, authority_witness=True, order_wall_seconds=480)
+    (root / "operator-request.json").write_bytes(canonical(envelope))
+    _, created = submit_prepared_launch(root, REPO_ROOT, envelope)
+    assert created
+    params = (root, REPO_ROOT, envelope, FIXTURE_WORKER_GRANT)
+    claim = prepared.claim_prepared_launch(*params)
+    booked = prepared.reserve_prepared_product(*params)
+    dispatched = prepared.prepare_private_dispatch(*params)
+    assert booked["status"] == "RESERVED" and dispatched["status"] == "DISPATCH_INTENT_RECORDED"
+    assert claim["attempt_id"] == booked["attempt_id"] == dispatched["attempt_id"]
+    queue_path = root / "conductor/private-prepared.sqlite3"
+    with closing(sqlite3.connect(f"{queue_path.as_uri()}?mode=ro", uri=True)) as db:
+        lease_expiry, = db.execute("SELECT expires_epoch FROM afo_leases WHERE scope=?", (PRIVATE_SCHEDULER_SCOPE,)).fetchone()
+    # The original scheduler lease expires before the existing native dispatch
+    # owner can transfer it. No clock substitution or lease renewal is allowed.
+    remaining = max(0, lease_expiry - time.time())
+    deadline = time.monotonic() + min(remaining + 2, 122)
+    while time.time() <= lease_expiry:
+        if time.monotonic() >= deadline or datetime.now(UTC) >= cutoff:
+            raise TimeoutError("Private original scheduler lease did not expire within authority")
+        time.sleep(min(0.25, max(0.01, lease_expiry - time.time())))
+    config = root / "cli-home/.fabro"
+    config.mkdir(parents=True, mode=0o700)
+    (config / "auth.json").write_bytes(canonical({"servers": {primary[1]: {"kind": "dev-token", "token": primary[2],
+         "logged_in_at": datetime.now(UTC).isoformat()}}}))
+    (config / "settings.toml").write_text('_version = 1\n[cli.target]\ntype = "http"\nurl = ' + json.dumps(primary[1] + "/api/v1") + "\n")
+    provider.close()
+    expected = ExpectedRun(FIXTURE_ORDER, booked["attempt_id"], booked["job_id"], booked["nonce"],
+                           str(workspace), native["files"]["graph"])
+    stage_path = detail / "stages/intake.json"
+    c4_path = workspace / ".forge-run" / product_job._STAGE_ADOPTION
+    private_dbs = (queue_path, journal)
+
+    def fingerprint():
+        def path_state(path):
+            try:
+                info = path.lstat()
+            except FileNotFoundError:
+                return None
+            content = os.readlink(path) if path.is_symlink() else sha256_file(path) if path.is_file() else None
+            return (info.st_dev, info.st_ino, info.st_mode, info.st_nlink, content)
+        state = {str(path): path_state(path) for path in (*private_dbs, *manifests.values(),
+                 detail / "status.json", detail / "floor-progress.json", detail / "stages", c4_path)}
+        for db in private_dbs:
+            for suffix in ("-journal", "-wal", "-shm"):
+                sidecar = db.with_name(db.name + suffix)
+                state[str(sidecar)] = path_state(sidecar)
+        for path in sorted(workspace.rglob("*")):
+            state[str(path)] = path_state(path)
+        for path in sorted((detail / "stages").rglob("*")):
+            state[str(path)] = path_state(path)
+        return state
+
+    def observe_owned(pin):
+        before = fingerprint()
+        connect = prepared._private_connection
+        original_install = product_job._install_private_record
+
+        def read_only(path, expected, *, readonly=False):
+            assert readonly, "C5 attempted a writable protected database open"
+            return connect(path, expected, readonly=readonly)
+
+        def refuse_write(*args, **kwargs):
+            raise AssertionError("C5 attempted a protected durable write or cleanup")
+
+        with patch.object(prepared, "_private_connection", read_only), \
+             patch.object(prepared._ParkedIntake, "clear_cold_queue_rollback", refuse_write), \
+             patch.object(prepared._PrivateJournal, "clear_cold_rollback", refuse_write), \
+             patch.object(product_job, "_install_private_record", refuse_write):
+            result = prepared._confirm_prepared_native(*params, adopt=True, project_stage_adoption=True,
+                                                        active_stage_process=pin)
+        assert product_job._install_private_record is original_install and fingerprint() == before
+        return result
+
+    with (detail / "acceptance.lock").open("rb") as gate:
+        fcntl.flock(gate, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        send = dispatch_private_native(*params)
+        assert send["status"] == "NATIVE_OBSERVED"
+        run_id = send["run_id"]
+
+        def running():
+            seen = observe_run(instance, expected, token=primary[2], returned_id=run_id)
+            return seen if seen and seen.native_state == "running" else None
+
+        load_probe("fabro-identity").wait_for(running, primary[0])
+        confirmed = prepared._confirm_prepared_native(*params)
+        assert confirmed["status"] == "NATIVE_CONFIRMED" and confirmed["run_id"] == run_id
+        adopted = prepared._confirm_prepared_native(*params, adopt=True)
+        assert adopted["status"] == "NATIVE_ADOPTED" and adopted["run_id"] == run_id
+        retained = prepared._confirm_prepared_native(*params, adopt=True, project_stage_adoption=True, retain_stage_adoption=True)
+        assert retained["stage_adoption_retained"] and retained["run_id"] == run_id and not stage_path.exists()
+        record = json.loads(c4_path.read_bytes())
+        assert sha256_file(c4_path) == retained["stage_adoption_sha256"]
+        with _directory(workspace / ".forge-run") as named:
+            c4_revision = product_job.private_stage_adoption_revision(named, record)
+        pin = select_active_intake_process(instance, workspace, detail, native["profile"])
+        observed = observe_active_stage_process(instance, expected, pin, token=primary[2], returned_id=run_id,
+                                                node="intake", stage="intake@1")
+        body = {"schema": "forge-c/private-active-stage-observation/1", "stage_adoption_sha256": digest(record),
+                "run_id": run_id, "node_id": "intake", "stage_id": "intake@1", "projection": observed.stage.projection,
+                "process": asdict(pin), "ancestry_sha256": observed.ancestry_sha256, "expires_epoch_ms": record["expires_epoch_ms"]}
+        evidence = observe_owned(pin)
+        assert evidence == {**adopted, "replayed": True, "stage_adoption_sha256": digest(record),
+                            "active_stage_observation_sha256": digest(body)}, evidence
+        with _directory(workspace / ".forge-run") as named:
+            assert product_job.private_stage_adoption_revision(named, record) == c4_revision
+        before = fingerprint()
+        with subprocess.Popen([sys.executable, "-B", "-c", "import time; time.sleep(30)"], cwd=workspace,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as wrong:
+            try:
+                wrong_pin = capture_stage_process(wrong.pid, workspace)
+                try:
+                    observe_owned(wrong_pin)
+                except Refused as exc:
+                    assert exc.code == "PRIVATE_FABRO_ACTIVE_STAGE_UNPROVEN"
+                else:
+                    raise AssertionError("Unrelated process obtained active stage evidence")
+            finally:
+                wrong.terminate()
+        assert fingerprint() == before
+        fcntl.flock(gate, fcntl.LOCK_UN)
+
+    def terminal():
+        seen = observe_run(instance, expected, token=primary[2], returned_id=run_id)
+        return seen if seen and seen.native_state in {"succeeded", "failed"} else None
+
+    observed_terminal = load_probe("fabro-identity").wait_for(terminal, primary[0])
+    assert observed_terminal.native_state == "succeeded"
+    terminal_proof = observe_run(instance, expected, token=primary[2], returned_id=run_id, terminal_evidence=True)
+    assert terminal_proof.terminal.reason == "completed" and terminal_proof.terminal.intake.receipt_sha256 == sha256_file(stage_path)
+    stage = json.loads(stage_path.read_bytes())
+    assert stage["order"] == native["order_sha256"] and stage["evidence"]["swe2"] == native["input_receipt"]
+    assert stage["sha256"] == swe3_order.identity(stage["evidence"])
+    assert sorted(path.stem for path in stage_path.parent.glob("*.json")) == ["intake"]
+    token_usage = primary[4].get_run(run_id)["usage"]["tokens"]
+    assert not any(token_usage.values()) and len(primary[4].run_inventory().rows) == 1 and not peer[4].run_inventory().rows
+    completed = observe_owned(pin)
+    assert completed["status"] == "SETTLEMENT_REQUIRED" and "active_stage_observation_sha256" not in completed
+    assert completed["reason"] in {"PRIVATE_FABRO_ACTIVE_STAGE_UNPROVEN", "PRIVATE_FABRO_ACTIVE_STAGE_AUTHORITY_UNPROVEN"}
+    return {"scope": "SWE3_INTAKE_NO_INFERENCE", "active_stage_observation_sha256": digest(body),
+            "stage_adoption_sha256": digest(record), "original_runs": 1, "peer_runs": 0, "token_usage": token_usage,
+            "terminal": "succeeded", "intake_sha256": terminal_proof.terminal.intake.receipt_sha256,
+            "protected_read_only": True, "wrong_process_refused": True, "completed_stage_refused": True}
+
+
 def rehearse_private_claim(root, primary, peer, instance, data, *, book_product=False, dispatch_intent=None,
                            send_fence=False, cre_boundary=None, native_send=None, native_confirm=False,
                            native_adopt=False, native_terminal=False, fail_intake=False, prior_intake=None, provider=None,
@@ -5900,6 +6112,7 @@ def main():
     parser.add_argument("--pre-send-closure-negative-proof", action="store_true")
     parser.add_argument("--native-adopt-projection-proof", action="store_true")
     parser.add_argument("--native-adopt-retention-proof", action="store_true")
+    parser.add_argument("--native-active-stage-projection-proof", action="store_true")
     parser.add_argument("--pre-send-closure-authority", choices=("stop", "expire-prepared", "expire-booked",
                                                                "revoke-product", "revoke-worker"), default="stop")
     parser.add_argument("--pre-send-closure-binding", choices=("STAGED", "LINKED", "PUBLISHED"))
@@ -5915,6 +6128,13 @@ def main():
         parser.error("--native-adopt-projection-proof requires --native-adopt-proof")
     if args.native_adopt_retention_proof and not args.native_adopt_projection_proof:
         parser.error("--native-adopt-retention-proof requires --native-adopt-projection-proof")
+    if args.native_active_stage_projection_proof and not (args.native_adopt_proof and args.native_adopt_projection_proof
+                                                          and args.native_adopt_retention_proof):
+        parser.error("--native-active-stage-projection-proof requires the C4 native adoption selectors")
+    if args.native_active_stage_projection_proof and any((args.prior_intake, args.witnessed_before_send,
+            args.private_stop_reconciliation_proof, args.pre_send_closure_faults, args.unadopted_settlement_faults,
+            args.ended_native_settlement, args.historical_terminal_settlement, args.terminal_settlement_ack)):
+        parser.error("C5 uses only the original signed native active-intake fixture")
     stop_case = args.private_stop_reconciliation_proof
     pre_send_stop = stop_case in ("parked", "claimed", "fenced", "before-projection", "after-projection", "projection-fsync", "cold-pre-send")
     if pre_send_stop:
@@ -5990,7 +6210,9 @@ def main():
         with patch.dict(os.environ, variables, clear=True):
             data = prepare_package(root, args.architecture.resolve(strict=True), args.archive.resolve(strict=True),
                                    args.plantuml.resolve(strict=True), port)
-            if args.park_only:
+            if args.native_active_stage_projection_proof:
+                result = rehearse_active_owner_stage(root, primary, peer, captured, data, provider)
+            elif args.park_only:
                 result = rehearse_parked_intake(root, primary, peer, captured, data,
                                                 witnessed_before_send=args.witnessed_before_send,
                                                 file_authority=args.pre_send_closure_authority)

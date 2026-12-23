@@ -330,3 +330,22 @@ def test_ordinary_prepare_preserves_a_released_execution(ordinary_product):
     assert P.prepare(*args, work_order="WO-FIXTURE") == job
     assert executions.get(job["job_id"]) == before
     assert ledger.snapshot("fixture") == charge
+
+
+def test_stage_adoption_current_revision_detects_same_bytes_substitution(stage_receipt_directory):
+    fd, final, pending, record = stage_receipt_directory
+    stage_retain(stage_receipt_directory)
+    initial = P.private_stage_adoption_revision(fd, record)
+    assert initial[:2] == P.verify_private_stage_adoption(fd, record)
+    replacement = final.with_name("replacement")
+    replacement.write_bytes(canonical(record))
+    replacement.chmod(0o400)
+    replacement.replace(final)
+    assert P.private_stage_adoption_revision(fd, record) != initial
+    current = P.private_stage_adoption_revision(fd, record)
+    os.utime(final, ns=(final.stat().st_atime_ns, final.stat().st_mtime_ns + 1_000_000))
+    assert P.private_stage_adoption_revision(fd, record) != current
+    pending.write_bytes(canonical(record))
+    pending.chmod(0o600)
+    with pytest.raises(Refused, match=P._STAGE_ADOPTION_REFUSED):
+        P.private_stage_adoption_revision(fd, record)

@@ -370,6 +370,15 @@ def verify_private_stage_adoption(directory, record):
         raise Refused(_STAGE_ADOPTION_REFUSED) from None
 
 
+def private_stage_adoption_revision(directory, record):
+    """Return the complete currently verified immutable C4 leaf revision."""
+    try:
+        _stage_adoption_body(record)
+        return _binding_revision(_verified_private_record_info(directory, record, _STAGE_ADOPTION, _STAGE_ADOPTION_PENDING))
+    except (OSError, ValueError, TypeError, RecursionError):
+        raise Refused(_STAGE_ADOPTION_REFUSED) from None
+
+
 def retain_private_stage_adoption(directory, record, *, authorize):
     """Publish the exact owner-verified record under its retained private run directory."""
     def checked_authority():

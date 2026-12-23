@@ -115,6 +115,16 @@ def graph_render_context(profile_id):
     return {"python": sys.executable, "variables": variables}
 
 
+def stage_argv(order_dir, stage, *, render_context, private_preflight=False):
+    """Return the exact executable argv shared by the graph and owner observation."""
+    command = [render_context["python"], "-Bm", "forge_factory.lrtx.swe3_phase", str(order_dir), stage]
+    if stage in NATIVE_BATCH_STAGES:
+        command.append("--native-batches")
+    if private_preflight:
+        command.append("--private-preflight")
+    return command
+
+
 def graph(order_dir, profile_id, through="handoff", *, render_context=None, private_preflight=False):
     nodes, edges = {}, ["  start [shape=Mdiamond]", "  exit [shape=Msquare]"]
     prior = "start"
@@ -135,15 +145,10 @@ def graph(order_dir, profile_id, through="handoff", *, render_context=None, priv
     env = {key: variables[key] for key in keys if key in variables}
     prefix = " ".join(f"{key}={shlex.quote(value)}" for key, value in env.items())
     for name in STAGES[: STAGES.index(through) + 1]:
-        command = [context["python"], "-Bm", "forge_factory.lrtx.swe3_phase", str(order_dir), name]
+        command = stage_argv(order_dir, name, render_context=context, private_preflight=private_preflight)
         routing = ""
-        if name in NATIVE_BATCH_STAGES:
-            command.append("--native-batches")
+        if name in NATIVE_BATCH_STAGES or (private_preflight and name == through == "intake"):
             routing = ', output_schema="routing"'
-        if private_preflight:
-            command.append("--private-preflight")
-            if name == through == "intake":
-                routing = ', output_schema="routing"'
         cmd = f"{prefix} {shlex.join(command)}"
         escaped = cmd.replace("\\", "\\\\").replace('"', '\\"')
         edges.append(f'  {name} [shape=parallelogram, goal_gate=true, label="SWE.3 {name}", timeout="72h"{routing}, script="{escaped}"]')

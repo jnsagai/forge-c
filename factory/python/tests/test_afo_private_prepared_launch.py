@@ -892,3 +892,65 @@ def test_checkout_refuses_present_changes_at_the_exact_commit(tmp_path, monkeypa
     (tracked if change == "tracked" else repo / "untracked").write_text("checkout changed at the same commit\n")
     with pytest.raises(Refused, match="PRIVATE_PREPARED_INPUT_CHANGED"):
         prepared._checkout(repo, commit)
+
+
+@pytest.mark.parametrize("through,private,expected", [
+    ("handoff", False, "d80e257b708639dbbc1ab02eb0f18faf3fdb66293383a50854fbd5d6ae46c681"),
+    ("intake", True, "90f1398c082d57d3030373439f278d79a9f2de1f4beb3da97affa49a60d0d450"),
+    ("handoff", True, "0be8cd8b9329ae895011bfca0021fe16c7af305b11e82d6b08fc72f79261ad7b"),
+])
+def test_active_stage_argv_preserves_original_graph_bytes(through, private, expected):
+    import hashlib
+    from pathlib import Path
+    from forge_factory.lrtx import swe3_order
+
+    context = {"python": "/fixture/python", "variables": {"PYTHONPATH": "/fixture/repo/factory/python",
+               "FORGE_REPO_ROOT": "/fixture/repo", "FORGE_LRTX_PROFILE": "fixture", "FORGE_LRTX_GATEWAY_URL": "http://127.0.0.1:1"}}
+    graph, _ = swe3_order.graph(Path("/fixture/detail"), "fixture", through=through, render_context=context, private_preflight=private)
+    assert hashlib.sha256(graph.encode()).hexdigest() == expected
+    assert swe3_order.stage_argv("/fixture/detail", "intake", render_context=context, private_preflight=True) == [
+        "/fixture/python", "-Bm", "forge_factory.lrtx.swe3_phase", "/fixture/detail", "intake", "--private-preflight"]
+
+
+def test_active_stage_owner_projection_requires_exact_types_and_running_original(monkeypatch):
+    from dataclasses import replace
+    from forge_factory.afo import private_prepared_launch as prepared
+    from forge_factory.afo.durable import Refused, digest
+    from forge_factory.fabro.private_observation import ObservedRun, ObservedScriptStage, ObservedStageProcess, StageProcess
+    from forge_factory.reliability import recovery
+
+    calls = []
+    monkeypatch.setattr(recovery, "_check_private_observation", lambda binding, run: calls.append((binding, run)))
+    process = StageProcess(10, "boot", "20", 30, "pid:[1]", "net:[1]", (1, 2), (1, 3), SHA)
+    run = ObservedRun(object(), "run-original", "running", "/fixture/workspace", (), SHA, 1.0, 1.0)
+    projection = {"run_id": run.run_id, "node_id": "intake", "stage_id": "intake@1", "stage_sequence": 8,
+                  "command_sequence": 9, "last_sequence": 9, "stage_event_sha256": SHA, "command_event_sha256": SHA}
+    active = ObservedStageProcess(ObservedScriptStage(run, projection), process, SHA)
+    record = {"run_id": run.run_id, "expires_epoch_ms": 12345}
+    binding = object()
+    body = prepared._active_stage_observation_body(binding, active, record, process)
+    assert body["stage_adoption_sha256"] == digest(record) and body["projection"] == projection
+    assert body["process"]["pid"] == process.pid and body["ancestry_sha256"] == SHA
+    assert calls == [(binding, run)]
+    bad = [replace(active, process=replace(process, pid=11)), replace(active, ancestry_sha256="bad"),
+           replace(active, stage=replace(active.stage, run=replace(run, native_state="succeeded"))),
+           replace(active, stage=replace(active.stage, projection={**projection, "command_sequence": True})),
+           replace(active, stage=replace(active.stage, projection={**projection, "stage_id": "intake@2"})),
+           replace(active, stage=replace(active.stage, projection={**projection, "unknown": 1}))]
+    for value in bad:
+        with pytest.raises(Refused, match="PRIVATE_FABRO_ACTIVE_STAGE_UNPROVEN"):
+            prepared._active_stage_observation_body(binding, value, record, process)
+
+
+def test_active_stage_owner_invalid_flag_or_pin_refused_before_any_owner_access(monkeypatch):
+    from forge_factory.afo import private_prepared_launch as prepared
+    from forge_factory.afo.durable import Refused
+    from forge_factory.fabro.private_observation import StageProcess
+
+    monkeypatch.setattr(prepared, "_prepared_worker_authority", lambda *a, **k: pytest.fail("entered owner authority"))
+    process = StageProcess(10, "boot", "20", 30, "pid:[1]", "net:[1]", (1, 2), (1, 3), SHA)
+    variants = [{"active_stage_process": process}, {"active_stage_process": object(), "adopt": True, "project_stage_adoption": True},
+                {"active_stage_process": process, "adopt": True, "project_stage_adoption": True, "retain_stage_adoption": True}]
+    for options in variants:
+        with pytest.raises(Refused, match=prepared.ADOPTION_HELD):
+            prepared._confirm_prepared_native(None, None, None, None, **options)

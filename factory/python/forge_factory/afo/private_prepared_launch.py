@@ -2964,11 +2964,37 @@ def _adopt_confirmed_native(owner, fd, marker, original, binding, observed, conf
     return result(adoption, False)
 
 
+def _active_stage_observation_body(binding, observed, stage_record, process):
+    from ..fabro.private_observation import ObservedRun, ObservedScriptStage, ObservedStageProcess
+    from ..reliability.recovery import _check_private_observation
+
+    code = "PRIVATE_FABRO_ACTIVE_STAGE_UNPROVEN"
+    _require(type(observed) is ObservedStageProcess and type(observed.stage) is ObservedScriptStage
+             and type(observed.stage.run) is ObservedRun and observed.process == process
+             and type(observed.ancestry_sha256) is str and re.fullmatch(r"[a-f0-9]{64}", observed.ancestry_sha256), code)
+    run = observed.stage.run
+    _check_private_observation(binding, run)
+    _require(run.run_id == stage_record["run_id"] and run.native_state == "running" and run.terminal is None, code)
+    projection = observed.stage.projection
+    names = {"run_id", "node_id", "stage_id", "stage_sequence", "stage_event_sha256", "command_sequence",
+             "command_event_sha256", "last_sequence"}
+    _require(type(projection) is dict and projection.keys() == names, code)
+    _require((projection["run_id"], projection["node_id"], projection["stage_id"]) == (run.run_id, "intake", "intake@1")
+             and all(type(projection[key]) is int for key in ("stage_sequence", "command_sequence", "last_sequence"))
+             and 0 < projection["stage_sequence"] < projection["command_sequence"] <= projection["last_sequence"]
+             and all(type(projection[key]) is str and re.fullmatch(r"[a-f0-9]{64}", projection[key])
+                     for key in ("stage_event_sha256", "command_event_sha256")), code)
+    return {"schema": "forge-c/private-active-stage-observation/1", "stage_adoption_sha256": digest(stage_record),
+            "run_id": run.run_id, "node_id": "intake", "stage_id": "intake@1", "projection": projection,
+            "process": asdict(process), "ancestry_sha256": observed.ancestry_sha256,
+            "expires_epoch_ms": stage_record["expires_epoch_ms"]}
+
+
 def _confirm_prepared_native(root, source, envelope, worker_grant, *, adopt=False, project_stage_adoption=False,
-                             retain_stage_adoption=False):
+                             retain_stage_adoption=False, active_stage_process=None):
     """Confirm the original effect or project its existing exact confirmation into AFO."""
-    from ..fabro.private_observation import observe_run
-    from ..reliability.recovery import RecoveryError, SideEffectJournal
+    from ..fabro.private_observation import observe_run, observe_active_stage_process, _valid_stage_process_pin
+    from ..reliability.recovery import RecoveryError, SideEffectJournal, _check_private_observation
     from . import product_job
     from .private_native_dispatch import _credentials, _verify_venue
 
@@ -2977,6 +3003,9 @@ def _confirm_prepared_native(root, source, envelope, worker_grant, *, adopt=Fals
 
     _require(not project_stage_adoption or adopt is True, ADOPTION_HELD)
     _require(not retain_stage_adoption or (project_stage_adoption is True and adopt is True), ADOPTION_HELD)
+    if active_stage_process is not None:
+        _require(adopt is True and project_stage_adoption is True and retain_stage_adoption is False
+                 and _valid_stage_process_pin(active_stage_process), ADOPTION_HELD)
     _require(os.environ.get("FORGE_DURABLE_AUTONOMY") != "1", _QUEUE_UNAVAILABLE)
     root = Path(root)
     snapshot = _Snapshot(root)
@@ -3106,6 +3135,56 @@ def _confirm_prepared_native(root, source, envelope, worker_grant, *, adopt=Fals
                                      product_job._STAGE_ADOPTION_REFUSED)
                         _require(datetime.now(UTC) < _milliseconds_utc(stage_record["expires_epoch_ms"]), EXPIRED)
                         stage_result["stage_adoption_retained"] = True
+                    if active_stage_process is not None:
+                        from ..lrtx import swe3_order
+
+                        c4_revision = product_job.private_stage_adoption_revision(run, stage_record)
+                        try:
+                            c4_fd = os.open(product_job._STAGE_ADOPTION, FILE_FLAGS, dir_fd=run)
+                        except OSError:
+                            raise Refused(product_job._STAGE_ADOPTION_REFUSED) from None
+                        stack.callback(os.close, c4_fd)
+                        c4_bytes = canonical(stage_record)
+
+                        def verify_c4():
+                            with snapshot.directory(evidence.workspace / ".forge-run") as named:
+                                _require(_identity(os.fstat(named)) == _identity(os.fstat(run)), product_job._STAGE_ADOPTION_REFUSED)
+                                _require(product_job.private_stage_adoption_revision(named, stage_record) == c4_revision
+                                         and product_job._binding_revision(os.fstat(c4_fd)) == c4_revision
+                                         and os.pread(c4_fd, len(c4_bytes) + 1, 0) == c4_bytes,
+                                         product_job._STAGE_ADOPTION_REFUSED)
+
+                        context = swe3_order.graph_render_context(envelope["model_profile"])
+                        argv = swe3_order.stage_argv(evidence.detail, "intake", render_context=context, private_preflight=True)
+                        command = hashlib.sha256(b"\0".join(os.fsencode(arg) for arg in argv) + b"\0").hexdigest()
+                        try:
+                            executable = os.stat(argv[0])
+                        except OSError:
+                            raise Refused("PRIVATE_FABRO_ACTIVE_STAGE_UNPROVEN") from None
+                        with snapshot.directory(evidence.workspace) as cwd:
+                            _require(stat.S_ISREG(executable.st_mode) and _identity(executable) == active_stage_process.executable_id
+                                     and _identity(os.fstat(cwd)) == active_stage_process.workspace_id
+                                     and active_stage_process.command_sha256 == command, "PRIVATE_FABRO_ACTIVE_STAGE_UNPROVEN")
+
+                        def authorize_active():
+                            authorize_stage_record()
+                            verify_c4()
+
+                        authorize_active()
+                        try:
+                            active = observe_active_stage_process(evidence.instance, binding.expected, active_stage_process,
+                                token=token, returned_id=stage_record["run_id"], node="intake", stage="intake@1",
+                                authorize_read=authorize_active)
+                            body = _active_stage_observation_body(binding, active, stage_record, active_stage_process)
+                            verify_c4()
+                            _require(datetime.now(UTC) < _milliseconds_utc(stage_record["expires_epoch_ms"]), EXPIRED)
+                            active_sha = digest(body)
+                            verify_c4()
+                            _check_private_observation(binding, active.stage.run)
+                            _require(datetime.now(UTC) < _milliseconds_utc(stage_record["expires_epoch_ms"]), EXPIRED)
+                        except (Refused, RecoveryError) as exc:
+                            return settlement(exc.code if isinstance(exc, Refused) else str(exc))
+                        stage_result["active_stage_observation_sha256"] = active_sha
                     return stage_result
                 return result
             except RecoveryError as exc:
