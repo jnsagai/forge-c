@@ -1871,9 +1871,11 @@ def select_active_intake_process(instance, workspace, detail, profile_id):
                     if (pin.command_sha256 == expected and pin.executable_id == (image.st_dev, image.st_ino)
                             and pin.workspace_id == (cwd.st_dev, cwd.st_ino)):
                         matches.append(pin)
-            except (FileNotFoundError, ProcessLookupError, ValueError, Refused):
+            except (FileNotFoundError, ProcessLookupError, ValueError) as exc:
                 # A child can exit while /proc is being sampled. Discard the
-                # complete traversal rather than accepting a partial inventory.
+                # traversal, but refuse malformed or changed ancestry.
+                if isinstance(exc, ValueError) and str(exc) != "Stage process unavailable":
+                    raise
                 incomplete = True
                 break
         budget()
