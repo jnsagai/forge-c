@@ -330,3 +330,21 @@ The result preserves the original one native run, zero peer runs, held reservati
 The connect-only trace SHA-256 `494c8566730c25c2918997b812d05c76fdf77a9abcccdf90e43a53e9594949eb` contained 276 attempts. Independent recount verified 170 UNIX-socket attempts, 102 allowed loopback IPv4 attempts and four external DNS attempts which all failed with `ENETUNREACH`. No attempt reached the denied provider port. No external connection succeeded. The derived audit SHA-256 is `1a8df56c69db9e1105c950e2c2667e393cd0efb7afd4edf1352e6c48f658059c`. The actual fixture result, trace and tool probe were copied and independently hash-verified. A fresh Goldfish evidence review passed the bounded positive, wrong-process and completed-stage controls. It retained the limitation that runtime-probe JSON alone does not independently establish launcher invocation provenance, and actual remote source, image and signature execution evidence is supplied by the venue operator.
 
 The remaining joined signed negative matrix is open. HM-T04 and HM-T09c still require authenticated model-bearing attachment and lifecycle proof. This evidence does not confer an advisory attachment, production admission, threshold change, or deployment permission.
+
+## C5 joined negative matrix, run R14
+
+R14 ran the fixture at `9365813512dbc505c3d269475c5039654f30f25b` in the same disposable, network-less, CPU-only venue on December 23, 2026 and wrote its result file. Production source is unchanged from the R12 candidate; only the test fixture changed. R12 and R13 failed on one case, a separate process with a matching command line. The fixture expected a single internal refusal and did not allow for its own Landlock sandbox hiding an ancestor process.
+
+- **Refusals:** 26 distinct named negative cases were refused. The original run is the only run, there are zero peer runs, and all five model token counters are zero.
+- **Matching-command case:** it was refused with `PROVIDER_PROCESS_OBSERVATION_UNAVAILABLE:PermissionError`. R14 did not natively reach "Original Fabro server is not a stage ancestor". The recorded process prefix shows that the process and the Fabro server are siblings under the fixture.
+- **Fixture assertions:** "intake completed once", "reservation held" and "protected records unchanged" are assertions made by the fixture. The databases and events were not retained.
+- **Network:** of 747 connection attempts, 434 were to a missing UNIX socket, 309 to permitted loopback ports and 4 to external DNS, which all failed with `ENETUNREACH`. None used the denied provider port.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Result `active-owner-r14.json` | `0f9205850cac4dd9183e51bde220a86b06f0957c120cad85535f2880ea62f94a` |
+| Connect trace `active-owner-r14-connect.log` | `3604f89954ba65c23301ec5c9f59f43b6c88106cfac2f34438fed854b29f424a` |
+
+An independent evidence review accepted this bounded result.
+
+**Not proven by R14:** model-bearing attachment, a production caller, real-time grant expiry (9 of the 26 cases use a simulated condition), the internal cause of 12 of the 13 cases that share one public refusal code, process ID reuse, and repeatability, since this is a single run. The result file does not record the commit, image, binary digest or exit code. HM-T04 and HM-T09c stay open. No attachment, admission or deployment permission follows from this evidence.
