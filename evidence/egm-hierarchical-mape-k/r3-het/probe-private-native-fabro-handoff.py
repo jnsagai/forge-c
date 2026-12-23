@@ -1944,8 +1944,10 @@ def rehearse_active_owner_stage(root, primary, peer, instance, data, provider):
             except FileNotFoundError:
                 return None
             content = os.readlink(path) if path.is_symlink() else sha256_file(path) if path.is_file() else None
+            attributes = tuple(sorted((name, sha256_bytes(os.getxattr(path, name, follow_symlinks=False)))
+                                      for name in os.listxattr(path, follow_symlinks=False))) if path in private_dbs else ()
             return (info.st_dev, info.st_ino, info.st_mode, info.st_uid, info.st_nlink,
-                    info.st_size, info.st_ctime_ns, info.st_mtime_ns, content)
+                    info.st_size, info.st_ctime_ns, info.st_mtime_ns, content, attributes)
         state = {str(path): path_state(path) for path in (*private_dbs, *manifests.values(),
                  detail / "status.json", detail / "floor-progress.json", detail / "stages", c4_path)}
         for db in private_dbs:
@@ -1953,7 +1955,8 @@ def rehearse_active_owner_stage(root, primary, peer, instance, data, provider):
                 sidecar = db.with_name(db.name + suffix)
                 state[str(sidecar)] = path_state(sidecar)
                 assert state[str(sidecar)] is None, "Unexpected protected database sidecar"
-        for directory in (workspace, detail / "stages", root / "authority", root / "intake", queue_path.parent, journal.parent):
+        for directory in (workspace, detail / "stages", root / "authority", root / "intake", queue_path.parent, journal.parent, worker):
+            state[str(directory)] = path_state(directory)
             for path in sorted(directory.rglob("*")):
                 state[str(path)] = path_state(path)
         return state
@@ -1982,6 +1985,18 @@ def rehearse_active_owner_stage(root, primary, peer, instance, data, provider):
             assert fingerprint() == (before if expected_after is None else expected_after())
 
     refusals = {}
+
+    def restoration_fingerprint(state):
+        # The fixture deliberately renames/replaces these named records and
+        # directories. Their original identities, bytes, permissions, xattrs
+        # and file mtimes must return; Linux ctime and directory size/mtime can
+        # legitimately change as a consequence of the controlled restoration.
+        changed_files = {str(c4_path), str(queue_path), str(journal), str(intent.path)}
+        changed_directories = {str(workspace), str(c4_path.parent), str(queue_path.parent), str(journal.parent),
+                               str(root / "authority"), str(root / "authority/product")}
+        return {name: (value[:6] + value[7:] if name in changed_files and value is not None
+                       else value[:5] + value[8:] if name in changed_directories and value is not None
+                       else value) for name, value in state.items()}
 
     def reject_owned(name, codes, pin, **kwargs):
         try:
@@ -2097,6 +2112,7 @@ def rehearse_active_owner_stage(root, primary, peer, instance, data, provider):
             finally:
                 wrong.terminate()
         assert fingerprint() == before
+        restoration_base = fingerprint()
         custody_refusal = product_job._STAGE_ADOPTION_REFUSED
         with substitute(c4_path, "missing"):
             reject_owned("missing-c4", {custody_refusal}, pin)
@@ -2120,6 +2136,7 @@ def rehearse_active_owner_stage(root, primary, peer, instance, data, provider):
         @contextmanager
         def changed_operations_epoch():
             original_intent = intent.path.read_bytes()
+            original_info = intent.path.stat()
             changed_intent = json.loads(original_intent)
             changed_intent["epoch"] += 1
             try:
@@ -2127,6 +2144,7 @@ def rehearse_active_owner_stage(root, primary, peer, instance, data, provider):
                 yield
             finally:
                 intent.path.write_bytes(original_intent)
+                os.utime(intent.path, ns=(original_info.st_atime_ns, original_info.st_mtime_ns))
 
         with changed_operations_epoch():
             reject_owned("operations-epoch-drift", {prepared.AUTHORITY_CHANGED}, pin)
@@ -2248,6 +2266,7 @@ def rehearse_active_owner_stage(root, primary, peer, instance, data, provider):
             reject_owned("final-cutoff-crossing", {prepared.EXPIRED}, pin)
         assert crossed
         before = fingerprint()
+        assert restoration_fingerprint(before) == restoration_fingerprint(restoration_base), "Original private custody not restored"
         immutable_paths = [str(path) for path in (*private_dbs, *manifests.values(), c4_path)]
         immutable_paths.extend(str(db.with_name(db.name + suffix)) for db in private_dbs
                                for suffix in ("-journal", "-wal", "-shm"))
@@ -2290,7 +2309,7 @@ def rehearse_active_owner_stage(root, primary, peer, instance, data, provider):
             "held_original_reservation": True, "terminal_protected_unchanged": True,
             "native_run_event_sha256": terminal_proof.terminal.run_event_sha256,
             "native_intake_event_sha256": terminal_proof.terminal.intake.event_sha256,
-            "joined_negative_refusals": refusals}
+            "joined_negative_refusals": refusals, "original_negative_fixture_custody_restored": True}
 
 
 def rehearse_private_claim(root, primary, peer, instance, data, *, book_product=False, dispatch_intent=None,
