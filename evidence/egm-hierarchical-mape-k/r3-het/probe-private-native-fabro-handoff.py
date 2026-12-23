@@ -1803,7 +1803,7 @@ def replay_private_stop_offline(root, envelope, intent, native, primary):
 
 def select_active_intake_process(instance, workspace, detail, profile_id):
     """Select only an exact native Python stage descended from our private server."""
-    from forge_factory.fabro.private_observation import capture_stage_process
+    from forge_factory.fabro.private_observation import capture_stage_process, _stage_ancestor_record
 
     argv = swe3_order.stage_argv(detail, "intake", render_context=swe3_order.graph_render_context(profile_id),
                                 private_preflight=True)
@@ -1812,24 +1812,37 @@ def select_active_intake_process(instance, workspace, detail, profile_id):
     cwd = workspace.stat()
     start = time.monotonic()
     boot = time.clock_gettime(time.CLOCK_BOOTTIME)
-    while time.monotonic() - start < 6 and time.clock_gettime(time.CLOCK_BOOTTIME) - boot < 6:
-        pending = [(instance.pid, 0)]
+
+    def budget():
+        if time.monotonic() - start >= 6 or time.clock_gettime(time.CLOCK_BOOTTIME) - boot >= 6:
+            raise TimeoutError("Private descendant observation deadline")
+
+    original = _stage_ancestor_record(instance.pid)
+    if (original[2], original[3], original[4], original[6]) != (instance.boot_id, instance.start_ticks,
+                                                            instance.uid, instance.network_namespace):
+        raise RuntimeError("Private root process identity changed")
+    while True:
+        budget()
+        pending = [(original, 0)]
         visited = set()
         matches = []
         while pending:
-            pid, depth = pending.pop(0)
+            budget()
+            pinned, depth = pending.pop(0)
+            pid = pinned[0]
             if pid in visited:
                 continue
             visited.add(pid)
-            if (len(visited) > 65 or depth > 8 or time.monotonic() - start >= 6
-                    or time.clock_gettime(time.CLOCK_BOOTTIME) - boot >= 6):
+            if len(visited) > 65 or depth > 8:
                 raise RuntimeError("Private descendant observation limit exceeded")
             try:
-                threads = list(Path(f"/proc/{pid}/task").iterdir())
-                if len(threads) > 64:
-                    raise RuntimeError("Private thread observation limit exceeded")
+                if _stage_ancestor_record(pid) != pinned:
+                    raise RuntimeError("Private descendant identity changed")
                 children = set()
-                for thread in threads:
+                for index, thread in enumerate(Path(f"/proc/{pid}/task").iterdir(), 1):
+                    budget()
+                    if index > 64:
+                        raise RuntimeError("Private thread observation limit exceeded")
                     try:
                         with (thread / "children").open("rb") as stream:
                             data = stream.read(4097)
@@ -1838,22 +1851,36 @@ def select_active_intake_process(instance, workspace, detail, profile_id):
                         children.update(map(int, data.split()))
                     except FileNotFoundError:
                         continue
-                pending.extend((child, depth + 1) for child in sorted(children))
-                if len({child for child, _ in pending} | visited) > 65:
+                if _stage_ancestor_record(pid) != pinned:
+                    raise RuntimeError("Private descendant identity changed")
+                if len({record[0] for record, _ in pending} | visited | children) > 65:
                     raise RuntimeError("Private descendant observation limit exceeded")
+                for child in sorted(children):
+                    budget()
+                    try:
+                        record = _stage_ancestor_record(child)
+                    except (FileNotFoundError, ProcessLookupError):
+                        continue
+                    if record[1] != pid:
+                        raise RuntimeError("Private child ancestry changed")
+                    pending.append((record, depth + 1))
                 if depth:
                     pin = capture_stage_process(pid, workspace)
+                    if _stage_ancestor_record(pid) != pinned:
+                        raise RuntimeError("Private selected process identity changed")
                     if (pin.command_sha256 == expected and pin.executable_id == (image.st_dev, image.st_ino)
                             and pin.workspace_id == (cwd.st_dev, cwd.st_ino)):
                         matches.append(pin)
             except (FileNotFoundError, ProcessLookupError, Refused):
                 continue
+        budget()
+        if _stage_ancestor_record(instance.pid) != original:
+            raise RuntimeError("Private root process identity changed")
         if len(matches) > 1:
             raise RuntimeError("Private active stage selection is ambiguous")
         if matches:
             return matches[0]
         time.sleep(0.1)
-    raise TimeoutError("Private native stage process was not observed")
 
 
 def rehearse_active_owner_stage(root, primary, peer, instance, data, provider):
@@ -1907,7 +1934,8 @@ def rehearse_active_owner_stage(root, primary, peer, instance, data, provider):
             except FileNotFoundError:
                 return None
             content = os.readlink(path) if path.is_symlink() else sha256_file(path) if path.is_file() else None
-            return (info.st_dev, info.st_ino, info.st_mode, info.st_nlink, content)
+            return (info.st_dev, info.st_ino, info.st_mode, info.st_uid, info.st_nlink,
+                    info.st_size, info.st_ctime_ns, info.st_mtime_ns, content)
         state = {str(path): path_state(path) for path in (*private_dbs, *manifests.values(),
                  detail / "status.json", detail / "floor-progress.json", detail / "stages", c4_path)}
         for db in private_dbs:

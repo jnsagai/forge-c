@@ -2964,16 +2964,39 @@ def _adopt_confirmed_native(owner, fd, marker, original, binding, observed, conf
     return result(adoption, False)
 
 
+def _verify_active_stage_adoption(snapshot, workspace, run, c4_fd, revision, record):
+    from . import product_job
+
+    path = workspace / ".forge-run"
+    code = product_job._STAGE_ADOPTION_REFUSED
+    raw = canonical(record)
+    try:
+        with snapshot.directory(path, code=code) as named:
+            _require(_identity(os.fstat(named)) == _identity(os.fstat(run)), code)
+            _require(product_job.private_stage_adoption_revision(named, record) == revision
+                     and product_job._binding_revision(os.fstat(c4_fd)) == revision
+                     and os.pread(c4_fd, len(raw) + 1, 0) == raw, code)
+        with snapshot.directory(path, code=code) as named_after:
+            _require(_identity(os.fstat(named_after)) == _identity(os.fstat(run)), code)
+    except (Refused, OSError):
+        raise Refused(code) from None
+
+
 def _active_stage_observation_body(binding, observed, stage_record, process):
     from ..fabro.private_observation import ObservedRun, ObservedScriptStage, ObservedStageProcess
-    from ..reliability.recovery import _check_private_observation
+    from ..reliability.recovery import RecoveryError, _check_private_observation
 
     code = "PRIVATE_FABRO_ACTIVE_STAGE_UNPROVEN"
     _require(type(observed) is ObservedStageProcess and type(observed.stage) is ObservedScriptStage
              and type(observed.stage.run) is ObservedRun and observed.process == process
              and type(observed.ancestry_sha256) is str and re.fullmatch(r"[a-f0-9]{64}", observed.ancestry_sha256), code)
     run = observed.stage.run
-    _check_private_observation(binding, run)
+    try:
+        _check_private_observation(binding, run)
+    except RecoveryError:
+        raise
+    except (TypeError, ValueError, KeyError, AttributeError, OverflowError):
+        raise Refused(code) from None
     _require(run.run_id == stage_record["run_id"] and run.native_state == "running" and run.terminal is None, code)
     projection = observed.stage.projection
     names = {"run_id", "node_id", "stage_id", "stage_sequence", "stage_event_sha256", "command_sequence",
@@ -3144,15 +3167,9 @@ def _confirm_prepared_native(root, source, envelope, worker_grant, *, adopt=Fals
                         except OSError:
                             raise Refused(product_job._STAGE_ADOPTION_REFUSED) from None
                         stack.callback(os.close, c4_fd)
-                        c4_bytes = canonical(stage_record)
 
                         def verify_c4():
-                            with snapshot.directory(evidence.workspace / ".forge-run") as named:
-                                _require(_identity(os.fstat(named)) == _identity(os.fstat(run)), product_job._STAGE_ADOPTION_REFUSED)
-                                _require(product_job.private_stage_adoption_revision(named, stage_record) == c4_revision
-                                         and product_job._binding_revision(os.fstat(c4_fd)) == c4_revision
-                                         and os.pread(c4_fd, len(c4_bytes) + 1, 0) == c4_bytes,
-                                         product_job._STAGE_ADOPTION_REFUSED)
+                            _verify_active_stage_adoption(snapshot, evidence.workspace, run, c4_fd, c4_revision, stage_record)
 
                         context = swe3_order.graph_render_context(envelope["model_profile"])
                         argv = swe3_order.stage_argv(evidence.detail, "intake", render_context=context, private_preflight=True)

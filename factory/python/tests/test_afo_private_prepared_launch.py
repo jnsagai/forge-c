@@ -954,3 +954,50 @@ def test_active_stage_owner_invalid_flag_or_pin_refused_before_any_owner_access(
     for options in variants:
         with pytest.raises(Refused, match=prepared.ADOPTION_HELD):
             prepared._confirm_prepared_native(None, None, None, None, **options)
+
+
+def test_active_stage_malformed_exact_nested_run_refuses_before_digest():
+    from types import SimpleNamespace
+    from forge_factory.afo import private_prepared_launch as prepared
+    from forge_factory.afo.durable import Refused
+    from forge_factory.fabro.private_observation import ExpectedRun, ObservedRun, ObservedScriptStage, ObservedStageProcess, StageProcess
+
+    instance = object()
+    expected = ExpectedRun("order", "attempt", "job", "nonce", "/fixture/workspace", SHA)
+    binding = SimpleNamespace(instance=instance, expected=expected)
+    pin = StageProcess(10, "boot", "20", 30, "pid:[1]", "net:[1]", (1, 2), (1, 3), SHA)
+    malformed = ObservedRun(instance, "run-original", "running", expected.workspace, None, SHA, 1.0, 1.0)
+    active = ObservedStageProcess(ObservedScriptStage(malformed, {}), pin, SHA)
+    with pytest.raises(Refused, match="PRIVATE_FABRO_ACTIVE_STAGE_UNPROVEN"):
+        prepared._active_stage_observation_body(binding, active, {"run_id": "run-original"}, pin)
+
+
+def test_active_stage_final_c4_directory_name_is_rechecked_after_exact_leaf_read(tmp_path, monkeypatch):
+    import os
+    from forge_factory.afo import private_prepared_launch as prepared, product_job
+    from forge_factory.afo.durable import Refused
+
+    workspace = tmp_path / "workspace"
+    run_path = workspace / ".forge-run"
+    run_path.mkdir(parents=True, mode=0o700)
+    workspace.chmod(0o700)
+    tmp_path.chmod(0o700)
+    record = {"schema": "forge-c/private-stage-adoption/1", "fixture": "existing adoption"}
+    snapshot = prepared._Snapshot(tmp_path)
+    with snapshot.directory(run_path) as run:
+        product_job.retain_private_stage_adoption(run, record, authorize=lambda: None)
+        revision = product_job.private_stage_adoption_revision(run, record)
+        fd = os.open(product_job._STAGE_ADOPTION, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=run)
+        try:
+            prepared._verify_active_stage_adoption(snapshot, workspace, run, fd, revision, record)
+            original = product_job.private_stage_adoption_revision
+            def move_after_read(directory, record):
+                verified = original(directory, record)
+                run_path.rename(workspace / ".detached")
+                run_path.mkdir(mode=0o700)
+                return verified
+            monkeypatch.setattr(product_job, "private_stage_adoption_revision", move_after_read)
+            with pytest.raises(Refused, match=product_job._STAGE_ADOPTION_REFUSED):
+                prepared._verify_active_stage_adoption(snapshot, workspace, run, fd, revision, record)
+        finally:
+            os.close(fd)
