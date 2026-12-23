@@ -38,7 +38,7 @@ Earlier revisions added schema versions 10 and 11 to the ordinary migration list
 | --- | --- |
 | An ordinary store is always version 9, the version on `main` | `queue.MIGRATIONS` ends at 9. `queue.PRIVATE_MIGRATIONS` holds 10 and 11. Their SQL is unchanged |
 | Private migrations need the private route | `Store._migrate(through=10..19)` on a file requires the private file name or attribute and an existing private schema. The first private image is still built in memory |
-| An ordinary open refuses a private store before it changes a byte | Every ordinary open, snapshot, backup and restore checks the file name, the attribute and the tables. A renamed copy is refused with `PRIVATE_PREPARED_ROUTE_REQUIRED` |
+| An ordinary open refuses a private store | Every ordinary open, snapshot, backup (source and destination) and restore checks the file name, the attribute, the tables and the recorded version. The private file and its copies are refused with `PRIVATE_PREPARED_ROUTE_REQUIRED`. A store that records a version above 9 without the private columns is refused with `AFO_SCHEMA_VERSION_UNSUPPORTED`. A cleanly closed file is not changed. SQLite may first finish an interrupted transaction in a renamed copy that still has a journal |
 | A private open refuses an ordinary store | `_PrivateQueueCustody` still requires the exact private schema, owner marker and attribute |
 | No ordinary store can hold a private order | The scope columns do not exist at version 9. The ordinary dispatcher therefore needs no scope filter, and `dispatch.py` is again identical to `main` |
 
