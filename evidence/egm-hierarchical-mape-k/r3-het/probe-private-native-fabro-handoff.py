@@ -2027,9 +2027,10 @@ def rehearse_active_owner_stage(root, primary, peer, instance, data, provider):
     def reject_during_observation(name, change, pin):
         snapshots = []
         original = native_observation.observe_active_stage_process
+        pre_call = fingerprint()
         with ExitStack() as disturbance:
             def disturbed(*args, **kwargs):
-                assert not snapshots
+                assert not snapshots and fingerprint() == pre_call
                 disturbance.enter_context(change)
                 snapshots.append(fingerprint())
                 return original(*args, **kwargs)
@@ -2106,19 +2107,43 @@ def rehearse_active_owner_stage(root, primary, peer, instance, data, provider):
             reject_owned("queue-replacement", {prepared._QUEUE_CUSTODY, prepared.INPUT_CHANGED}, pin)
         with substitute(journal, "file"):
             reject_owned("cre-journal-replacement", {prepared.JOURNAL_UNVERIFIED, prepared.INPUT_CHANGED}, pin)
+        reject_during_observation("queue-replacement-at-observer", substitute(queue_path, "file"), pin)
+        reject_during_observation("cre-journal-replacement-at-observer", substitute(journal, "file"), pin)
         with revoke(root / "authority/product/revoked.txt", envelope["authorization_ref"]):
             reject_owned("product-revocation", {"AUTH_REVOKED", prepared.AUTHORITY_CHANGED}, pin)
         with revoke(root / "authority/revoked.txt", FIXTURE_WORKER_GRANT):
             reject_owned("worker-revocation", {"AUTH_REVOKED", prepared.AUTHORITY_CHANGED, "PREFLIGHT_COHORT_AFO_POLICY_CHANGED"}, pin)
+        reject_during_observation("product-revocation-at-observer", revoke(root / "authority/product/revoked.txt", envelope["authorization_ref"]), pin)
+        reject_during_observation("worker-revocation-at-observer", revoke(root / "authority/revoked.txt", FIXTURE_WORKER_GRANT), pin)
         reject_owned("source-identity-drift", {prepared.INPUT_CHANGED}, pin, source=workspace)
-        original_intent = intent.path.read_bytes()
-        changed_intent = json.loads(original_intent)
-        changed_intent["epoch"] += 1
-        try:
-            intent.path.write_bytes(canonical(changed_intent))
+
+        @contextmanager
+        def changed_operations_epoch():
+            original_intent = intent.path.read_bytes()
+            changed_intent = json.loads(original_intent)
+            changed_intent["epoch"] += 1
+            try:
+                intent.path.write_bytes(canonical(changed_intent))
+                yield
+            finally:
+                intent.path.write_bytes(original_intent)
+
+        with changed_operations_epoch():
             reject_owned("operations-epoch-drift", {prepared.AUTHORITY_CHANGED}, pin)
-        finally:
-            intent.path.write_bytes(original_intent)
+        reject_during_observation("operations-epoch-drift-at-observer", changed_operations_epoch(), pin)
+        original_checkout = prepared._checkout
+
+        @contextmanager
+        def changed_source_selection():
+            # Keep the actual source tree read-only. Exercise the incumbent
+            # checkout validation with a different required revision.
+            def wrong_revision(source, expected_commit):
+                assert expected_commit != "0" * 40
+                return original_checkout(source, "0" * 40)
+            with patch.object(prepared, "_checkout", wrong_revision):
+                yield
+
+        reject_during_observation("source-revision-drift-at-observer", changed_source_selection(), pin)
         original_product_grant = prepared._verify_product_grant
         expired_product_calls = []
 
@@ -2131,6 +2156,8 @@ def rehearse_active_owner_stage(root, primary, peer, instance, data, provider):
         with patch.object(prepared, "_verify_product_grant", expired_product):
             reject_owned("product-grant-expiry", {prepared.AUTHORITY_CHANGED, "AUTH_NOT_CURRENT"}, pin)
         assert len(expired_product_calls) == 1
+        reject_during_observation("product-grant-expiry-at-observer", patch.object(prepared, "_verify_product_grant", expired_product), pin)
+        assert len(expired_product_calls) == 2
         grant = json.loads((root / "authority" / f"{FIXTURE_WORKER_GRANT}.json").read_bytes())
         worker_expiry = datetime.fromisoformat(grant["expires_utc"])
 
@@ -2141,6 +2168,7 @@ def rehearse_active_owner_stage(root, primary, peer, instance, data, provider):
 
         with patch.object(swe3_preflight_cohort, "datetime", WorkerExpiryClock):
             reject_owned("worker-grant-expiry", {"PREFLIGHT_COHORT_AFO_POLICY_CHANGED", "AUTH_NOT_CURRENT", "PREFLIGHT_COHORT_EXPIRED"}, pin)
+        reject_during_observation("worker-grant-expiry-at-observer", patch.object(swe3_preflight_cohort, "datetime", WorkerExpiryClock), pin)
         actual_argv = swe3_order.stage_argv(detail, "intake", render_context=swe3_order.graph_render_context(native["profile"]),
                                             private_preflight=True)
         with subprocess.Popen(actual_argv, cwd=workspace, env=os.environ.copy(),
@@ -2151,8 +2179,10 @@ def rehearse_active_owner_stage(root, primary, peer, instance, data, provider):
                 reject_owned("matching-argv-independent-process", {"PRIVATE_FABRO_ACTIVE_STAGE_AUTHORITY_UNPROVEN"}, independent_pin)
             finally:
                 independent.terminate()
-        peer_pin = replace(pin, pid=peer[0].pid)
-        reject_owned("peer-server-pid", {"PRIVATE_FABRO_ACTIVE_STAGE_AUTHORITY_UNPROVEN"}, peer_pin)
+        peer_workspace = Path(os.readlink(f"/proc/{peer[0].pid}/cwd"))
+        peer_pin = capture_stage_process(peer[0].pid, peer_workspace)
+        assert peer_pin.pid != pin.pid and peer_pin.command_sha256 != pin.command_sha256
+        reject_owned("actual-peer-server-process", {"PRIVATE_FABRO_ACTIVE_STAGE_UNPROVEN"}, peer_pin)
         original_events = native_observation._read_terminal_events
         event_reads = 0
 
