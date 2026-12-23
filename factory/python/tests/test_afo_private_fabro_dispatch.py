@@ -1624,6 +1624,35 @@ def test_original_namespace_must_match():
         sender._verify_venue(foreign)
 
 
+def test_native_cli_reuses_kernel_pidfd_when_python_binding_is_missing(tmp_path, monkeypatch):
+    monkeypatch.delattr(os, "pidfd_open", raising=False)
+    sender._verify_cli_process_handle()
+    binary = Path("/usr/bin/true")
+    with binary.open("rb") as stream:
+        assert sender._run_cli([str(binary)], stream.fileno(), tmp_path, {}, sender._deadline(2, *sender._clock())) is None
+
+
+def test_native_cli_refuses_venue_without_kernel_pidfd(monkeypatch):
+    def unavailable(pid):
+        raise OSError(errno.ENOSYS, "kernel process handle unavailable")
+
+    monkeypatch.setattr(sender.pidfd, "open_pid", unavailable)
+    with pytest.raises(Refused, match=sender._VENUE):
+        sender._verify_cli_process_handle()
+
+    @contextmanager
+    def launch_effect(*args, before_pending, **kwargs):
+        before_pending(SimpleNamespace(instance=object()), object(), object())
+        pytest.fail("Unsupported kernel process handle entered the pending send")
+        yield
+
+    monkeypatch.setattr(sender, "_prepared_private_launch_effect", launch_effect)
+    monkeypatch.setattr(sender, "_verify_venue", lambda instance: True)
+    monkeypatch.setattr(sender.subprocess, "Popen", lambda *a, **k: pytest.fail("Unsupported kernel spawned a CLI"))
+    with pytest.raises(Refused, match=sender._VENUE):
+        sender.dispatch_private_native(object(), object(), object(), object())
+
+
 def test_cli_readiness_at_expiry_still_terminates_group_before_reap(monkeypatch, tmp_path):
     remaining = iter((0.25, 0.25, 0))
     actions = []
@@ -1632,7 +1661,8 @@ def test_cli_readiness_at_expiry_still_terminates_group_before_reap(monkeypatch,
     monkeypatch.setattr(sender, "_remaining", lambda deadline: next(remaining))
     monkeypatch.setattr(sender.select, "poll", lambda: watcher)
     monkeypatch.setattr(sender.subprocess, "Popen", lambda *args, **kwargs: process)
-    monkeypatch.setattr(sender, "os", SimpleNamespace(pidfd_open=lambda pid: 18, close=lambda fd: None,
+    monkeypatch.setattr(sender.pidfd, "open_pid", lambda pid: 18)
+    monkeypatch.setattr(sender, "os", SimpleNamespace(close=lambda fd: None,
                                                      killpg=lambda pid, signal: actions.append(("kill", pid, signal))))
     assert sender._run_cli(["fabro"], 17, tmp_path, {}, (1, 1)) == "PRIVATE_FABRO_CLI_TIMEOUT"
     assert actions == [("kill", 43, sender.signal.SIGKILL), "reap"]

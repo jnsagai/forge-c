@@ -22,6 +22,7 @@ from urllib.parse import urlsplit
 
 from ..brownfield import resume
 from ..fabro.private_observation import BEARER, _directory, observe_run
+from ..lrtx import pidfd
 from .durable import Refused
 from .private_prepared_launch import (
     CLAIM_HELD, CRE_COMMIT_UNKNOWN, EXPIRED, FILE_FLAGS, INSTANCE_CHANGED,
@@ -245,6 +246,15 @@ def _native_budget(workspace, snapshot):
     return (_MAX_SECONDS if remaining is None else remaining), *sample
 
 
+def _verify_cli_process_handle():
+    """Prove kernel process-handle support before a native send becomes pending."""
+    try:
+        descriptor = pidfd.open_pid(os.getpid())
+        os.close(descriptor)
+    except OSError:
+        raise Refused(_VENUE) from None
+
+
 def _run_cli(arguments, fd, workspace, environment, deadline):
     if _remaining(deadline) <= 0:
         return EXPIRED
@@ -258,10 +268,10 @@ def _run_cli(arguments, fd, workspace, environment, deadline):
         return "PRIVATE_FABRO_SPAWN_FAILED"
     status = "PRIVATE_FABRO_CLI_TIMEOUT"
     try:
-        pidfd = os.pidfd_open(process.pid)
+        descriptor = pidfd.open_pid(process.pid)
         try:
             watch = select.poll()
-            watch.register(pidfd, select.POLLIN)
+            watch.register(descriptor, select.POLLIN)
             while (remaining := _remaining(deadline)) > 0:
                 if watch.poll(math.ceil(1000 * min(remaining, 0.25))):
                     if _remaining(deadline) > 0:
@@ -271,7 +281,7 @@ def _run_cli(arguments, fd, workspace, environment, deadline):
                         return "PRIVATE_FABRO_CLI_EXIT" if result else None
                     break
         finally:
-            os.close(pidfd)
+            os.close(descriptor)
     except OSError:
         status = "PRIVATE_FABRO_CLI_WAIT_FAILED"
     with suppress(ProcessLookupError):
@@ -310,6 +320,7 @@ def dispatch_private_native(root, source, envelope, worker_grant):
             evidence = checked
             snapshot = custody
             _verify_venue(evidence.instance)
+            _verify_cli_process_handle()
             _native_budget(evidence.workspace, snapshot)
             credential, environment = _credentials(snapshot, evidence.instance)
             cli, revision = _pin_cli(stack, evidence.instance)
