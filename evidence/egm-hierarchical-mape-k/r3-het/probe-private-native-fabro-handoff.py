@@ -2217,9 +2217,24 @@ def rehearse_active_owner_stage(root, primary, peer, instance, data, provider):
                         and independent_pin.executable_id == pin.executable_id)
                 parent, ticks = native_observation._stage_parent_sample(independent.pid)
                 assert parent == os.getpid() and ticks == independent_pin.start_ticks
+                assert instance.pid == primary[0].pid and instance.pid != independent.pid
+                server_parent = native_observation._stage_parent_sample(instance.pid)
+                assert server_parent == (parent, instance.start_ticks) and primary[0].poll() is None
                 actual_ancestry = native_observation._stage_ancestry
+                actual_ancestor_record = native_observation._stage_ancestor_record
                 ancestry_refusals = []
                 callback_samples = []
+                ancestry_path = []
+                unavailable = []
+
+                def observe_ancestor(pid):
+                    try:
+                        record = actual_ancestor_record(pid)
+                    except Refused as exc:
+                        unavailable.append((pid, exc.code, exc.detail))
+                        raise
+                    ancestry_path.append((record[0], record[1], record[3]))
+                    return record
 
                 def prove_ancestry_refusal(observed_instance, process):
                     callback_samples.append((independent.poll(), observed_instance == instance, process == independent_pin))
@@ -2230,13 +2245,32 @@ def rehearse_active_owner_stage(root, primary, peer, instance, data, provider):
                         ancestry_refusals.append((type(exc).__name__, str(exc)))
                         raise
 
-                with patch.object(native_observation, "_stage_ancestry", prove_ancestry_refusal):
+                with patch.object(native_observation, "_stage_ancestry", prove_ancestry_refusal), \
+                     patch.object(native_observation, "_stage_ancestor_record", observe_ancestor):
                     reject_owned("matching-argv-independent-process", {"PRIVATE_FABRO_ACTIVE_STAGE_AUTHORITY_UNPROVEN"}, independent_pin)
-                assert (ancestry_refusals == [("ValueError", "Original Fabro server is not a stage ancestor")]
-                        and callback_samples == [(None, True, True)] and independent.poll() is None), (
-                            ancestry_refusals, callback_samples, independent.poll())
+                assert callback_samples == [(None, True, True)] and independent.poll() is None, (callback_samples, independent.poll())
+                assert ancestry_path[0] == (independent.pid, parent, ticks) and ancestry_path[1][0] == parent
+                assert all(row[0] != instance.pid for row in ancestry_path)
+                # Both live processes are direct children of the fixture. The
+                # independent command cannot be a descendant of its sibling.
+                # No authority check changes when an outer tracer's ancestor
+                # is unreadable in the restricted venue (R13 observed this).
+                # Prove the refusal occurred above the successfully observed
+                # unrelated command and shared parent, never at the target.
+                if unavailable:
+                    assert ancestry_refusals == [("Refused", "PROVIDER_PROCESS_OBSERVATION_UNAVAILABLE:PermissionError")]
+                    assert unavailable == [(ancestry_path[-1][1], "PROVIDER_PROCESS_OBSERVATION_UNAVAILABLE", "PermissionError")]
+                    assert unavailable[0][0] not in {independent.pid, parent, instance.pid}
+                else:
+                    assert ancestry_refusals == [("ValueError", "Original Fabro server is not a stage ancestor")]
                 assert capture_stage_process(independent.pid, workspace) == independent_pin
                 assert native_observation._stage_parent_sample(independent.pid) == (parent, ticks)
+                assert primary[0].poll() is None and native_observation._stage_parent_sample(instance.pid) == server_parent
+                independent_process_proof = {"shared_parent": parent, "independent_pid": independent.pid,
+                    "original_server_pid": instance.pid, "independent_start_ticks": ticks,
+                    "original_server_start_ticks": instance.start_ticks, "matching_command_sha256": independent_pin.command_sha256,
+                    "observed_ancestor_prefix": ancestry_path, "unavailable_ancestor": unavailable,
+                    "native_ancestry_refusal": ancestry_refusals[0], "both_processes_live_after_refusal": True}
             except BaseException:
                 child_log.seek(0)
                 print("Independent native intake exit:", independent.poll(), "output:",
@@ -2358,7 +2392,8 @@ def rehearse_active_owner_stage(root, primary, peer, instance, data, provider):
             "held_original_reservation": True, "terminal_protected_unchanged": True,
             "native_run_event_sha256": terminal_proof.terminal.run_event_sha256,
             "native_intake_event_sha256": terminal_proof.terminal.intake.event_sha256,
-            "joined_negative_refusals": refusals, "original_negative_fixture_custody_restored": True}
+            "joined_negative_refusals": refusals, "original_negative_fixture_custody_restored": True,
+            "independent_process_ancestry_proof": independent_process_proof}
 
 
 def rehearse_private_claim(root, primary, peer, instance, data, *, book_product=False, dispatch_intent=None,
