@@ -1876,6 +1876,7 @@ def select_active_intake_process(instance, workspace, detail, profile_id):
         budget()
         if _stage_ancestor_record(instance.pid) != original:
             raise RuntimeError("Private root process identity changed")
+        budget()
         if len(matches) > 1:
             raise RuntimeError("Private active stage selection is ambiguous")
         if matches:
@@ -1942,6 +1943,7 @@ def rehearse_active_owner_stage(root, primary, peer, instance, data, provider):
             for suffix in ("-journal", "-wal", "-shm"):
                 sidecar = db.with_name(db.name + suffix)
                 state[str(sidecar)] = path_state(sidecar)
+                assert state[str(sidecar)] is None, "Unexpected protected database sidecar"
         for path in sorted(workspace.rglob("*")):
             state[str(path)] = path_state(path)
         for path in sorted((detail / "stages").rglob("*")):
@@ -1960,14 +1962,15 @@ def rehearse_active_owner_stage(root, primary, peer, instance, data, provider):
         def refuse_write(*args, **kwargs):
             raise AssertionError("C5 attempted a protected durable write or cleanup")
 
-        with patch.object(prepared, "_private_connection", read_only), \
-             patch.object(prepared._ParkedIntake, "clear_cold_queue_rollback", refuse_write), \
-             patch.object(prepared._PrivateJournal, "clear_cold_rollback", refuse_write), \
-             patch.object(product_job, "_install_private_record", refuse_write):
-            result = prepared._confirm_prepared_native(*params, adopt=True, project_stage_adoption=True,
-                                                        active_stage_process=pin)
-        assert product_job._install_private_record is original_install and fingerprint() == before
-        return result
+        try:
+            with patch.object(prepared, "_private_connection", read_only), \
+                 patch.object(prepared._ParkedIntake, "clear_cold_queue_rollback", refuse_write), \
+                 patch.object(prepared._PrivateJournal, "clear_cold_rollback", refuse_write), \
+                 patch.object(product_job, "_install_private_record", refuse_write):
+                return prepared._confirm_prepared_native(*params, adopt=True, project_stage_adoption=True,
+                                                         active_stage_process=pin)
+        finally:
+            assert product_job._install_private_record is original_install and fingerprint() == before
 
     with (detail / "acceptance.lock").open("rb") as gate:
         fcntl.flock(gate, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -1984,6 +1987,9 @@ def rehearse_active_owner_stage(root, primary, peer, instance, data, provider):
         assert confirmed["status"] == "NATIVE_CONFIRMED" and confirmed["run_id"] == run_id
         adopted = prepared._confirm_prepared_native(*params, adopt=True)
         assert adopted["status"] == "NATIVE_ADOPTED" and adopted["run_id"] == run_id
+        with closing(sqlite3.connect(f"{queue_path.as_uri()}?mode=ro", uri=True)) as db:
+            ownership, = db.execute("SELECT resource,holder,epoch FROM afo_resource_ownership").fetchall()
+        assert ownership == ("inference", booked["job_id"], booked["lease_epoch"])
         retained = prepared._confirm_prepared_native(*params, adopt=True, project_stage_adoption=True, retain_stage_adoption=True)
         assert retained["stage_adoption_retained"] and retained["run_id"] == run_id and not stage_path.exists()
         record = json.loads(c4_path.read_bytes())
@@ -2029,6 +2035,13 @@ def rehearse_active_owner_stage(root, primary, peer, instance, data, provider):
     assert stage["order"] == native["order_sha256"] and stage["evidence"]["swe2"] == native["input_receipt"]
     assert stage["sha256"] == swe3_order.identity(stage["evidence"])
     assert sorted(path.stem for path in stage_path.parent.glob("*.json")) == ["intake"]
+    events = list(primary[4].iter_events(run_id))
+    intake_completed, = [event for event in events if event["event"] == "stage.completed" and event.get("node_id") == "intake"]
+    run_completed, = [event for event in events if event["event"] == "run.completed"]
+    assert terminal_proof.terminal.intake.sequence == intake_completed["seq"]
+    assert terminal_proof.terminal.intake.event_sha256 == digest(intake_completed)
+    assert terminal_proof.terminal.run_event_sequence == run_completed["seq"] > intake_completed["seq"]
+    assert terminal_proof.terminal.run_event_sha256 == digest(run_completed)
     token_usage = primary[4].get_run(run_id)["usage"]["tokens"]
     assert not any(token_usage.values()) and len(primary[4].run_inventory().rows) == 1 and not peer[4].run_inventory().rows
     completed = observe_owned(pin)
@@ -2037,7 +2050,9 @@ def rehearse_active_owner_stage(root, primary, peer, instance, data, provider):
     return {"scope": "SWE3_INTAKE_NO_INFERENCE", "active_stage_observation_sha256": digest(body),
             "stage_adoption_sha256": digest(record), "original_runs": 1, "peer_runs": 0, "token_usage": token_usage,
             "terminal": "succeeded", "intake_sha256": terminal_proof.terminal.intake.receipt_sha256,
-            "protected_read_only": True, "wrong_process_refused": True, "completed_stage_refused": True}
+            "protected_read_only": True, "wrong_process_refused": True, "completed_stage_refused": True,
+            "held_original_reservation": True, "native_run_event_sha256": terminal_proof.terminal.run_event_sha256,
+            "native_intake_event_sha256": terminal_proof.terminal.intake.event_sha256}
 
 
 def rehearse_private_claim(root, primary, peer, instance, data, *, book_product=False, dispatch_intent=None,

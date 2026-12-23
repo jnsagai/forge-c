@@ -2976,8 +2976,16 @@ def _verify_active_stage_adoption(snapshot, workspace, run, c4_fd, revision, rec
             _require(product_job.private_stage_adoption_revision(named, record) == revision
                      and product_job._binding_revision(os.fstat(c4_fd)) == revision
                      and os.pread(c4_fd, len(raw) + 1, 0) == raw, code)
+            retained = os.fstat(c4_fd)
+            _require(product_job._binding_revision(retained) == revision, code)
+            product_job._check_binding_name(named, product_job._STAGE_ADOPTION, retained)
+            product_job._require_binding_absent(named, product_job._STAGE_ADOPTION_PENDING)
         with snapshot.directory(path, code=code) as named_after:
             _require(_identity(os.fstat(named_after)) == _identity(os.fstat(run)), code)
+            retained = os.fstat(c4_fd)
+            _require(product_job._binding_revision(retained) == revision, code)
+            product_job._check_binding_name(named_after, product_job._STAGE_ADOPTION, retained)
+            product_job._require_binding_absent(named_after, product_job._STAGE_ADOPTION_PENDING)
     except (Refused, OSError):
         raise Refused(code) from None
 

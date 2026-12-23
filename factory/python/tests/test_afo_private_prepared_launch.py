@@ -1001,3 +1001,47 @@ def test_active_stage_final_c4_directory_name_is_rechecked_after_exact_leaf_read
                 prepared._verify_active_stage_adoption(snapshot, workspace, run, fd, revision, record)
         finally:
             os.close(fd)
+
+
+@pytest.mark.parametrize("change", ["revision", "replacement", "pending"])
+def test_active_stage_final_c4_leaf_is_rechecked_after_retained_read(tmp_path, monkeypatch, change):
+    import os
+    from forge_factory.afo import private_prepared_launch as prepared, product_job
+    from forge_factory.afo.durable import Refused
+
+    workspace = tmp_path / "workspace"
+    run_path = workspace / ".forge-run"
+    run_path.mkdir(parents=True, mode=0o700)
+    workspace.chmod(0o700)
+    tmp_path.chmod(0o700)
+    record = {"schema": "forge-c/private-stage-adoption/1", "fixture": "existing adoption"}
+    snapshot = prepared._Snapshot(tmp_path)
+    with snapshot.directory(run_path) as run:
+        product_job.retain_private_stage_adoption(run, record, authorize=lambda: None)
+        revision = product_job.private_stage_adoption_revision(run, record)
+        fd = os.open(product_job._STAGE_ADOPTION, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=run)
+        try:
+            prepared._verify_active_stage_adoption(snapshot, workspace, run, fd, revision, record)
+            original = os.pread
+            path = run_path / product_job._STAGE_ADOPTION
+
+            def change_after_read(descriptor, size, offset):
+                raw = original(descriptor, size, offset)
+                if descriptor == fd:
+                    if change == "revision":
+                        info = path.stat()
+                        os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns + 1_000_000_000))
+                    elif change == "replacement":
+                        replacement = run_path / "replacement"
+                        replacement.write_bytes(raw)
+                        replacement.chmod(0o600)
+                        replacement.replace(path)
+                    else:
+                        (run_path / product_job._STAGE_ADOPTION_PENDING).touch(mode=0o600)
+                return raw
+
+            monkeypatch.setattr(os, "pread", change_after_read)
+            with pytest.raises(Refused, match=product_job._STAGE_ADOPTION_REFUSED):
+                prepared._verify_active_stage_adoption(snapshot, workspace, run, fd, revision, record)
+        finally:
+            os.close(fd)
