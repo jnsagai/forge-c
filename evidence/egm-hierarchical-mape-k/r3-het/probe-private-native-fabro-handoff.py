@@ -2021,6 +2021,10 @@ def rehearse_active_owner_stage(root, primary, peer, instance, data, provider):
             finally:
                 wrong.terminate()
         assert fingerprint() == before
+        immutable_paths = [str(path) for path in (*private_dbs, *manifests.values(), c4_path)]
+        immutable_paths.extend(str(db.with_name(db.name + suffix)) for db in private_dbs
+                               for suffix in ("-journal", "-wal", "-shm"))
+        terminal_protected = {path: before[path] for path in immutable_paths}
         fcntl.flock(gate, fcntl.LOCK_UN)
 
     def terminal():
@@ -2042,6 +2046,11 @@ def rehearse_active_owner_stage(root, primary, peer, instance, data, provider):
     assert terminal_proof.terminal.intake.event_sha256 == digest(intake_completed)
     assert terminal_proof.terminal.run_event_sequence == run_completed["seq"] > intake_completed["seq"]
     assert terminal_proof.terminal.run_event_sha256 == digest(run_completed)
+    after_terminal = fingerprint()
+    assert {path: after_terminal[path] for path in immutable_paths} == terminal_protected
+    with closing(sqlite3.connect(f"{queue_path.as_uri()}?mode=ro", uri=True)) as db:
+        final_ownership, = db.execute("SELECT resource,holder,epoch FROM afo_resource_ownership").fetchall()
+    assert final_ownership == ownership
     token_usage = primary[4].get_run(run_id)["usage"]["tokens"]
     assert not any(token_usage.values()) and len(primary[4].run_inventory().rows) == 1 and not peer[4].run_inventory().rows
     completed = observe_owned(pin)
@@ -2051,7 +2060,8 @@ def rehearse_active_owner_stage(root, primary, peer, instance, data, provider):
             "stage_adoption_sha256": digest(record), "original_runs": 1, "peer_runs": 0, "token_usage": token_usage,
             "terminal": "succeeded", "intake_sha256": terminal_proof.terminal.intake.receipt_sha256,
             "protected_read_only": True, "wrong_process_refused": True, "completed_stage_refused": True,
-            "held_original_reservation": True, "native_run_event_sha256": terminal_proof.terminal.run_event_sha256,
+            "held_original_reservation": True, "terminal_protected_unchanged": True,
+            "native_run_event_sha256": terminal_proof.terminal.run_event_sha256,
             "native_intake_event_sha256": terminal_proof.terminal.intake.event_sha256}
 
 
