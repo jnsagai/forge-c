@@ -28,6 +28,15 @@ def require(ok, code):
         raise Refused("OWNER_BOOTSTRAP_" + code)
 
 
+def _launch_decision_allowed(request: dict, eff) -> None:
+    """ADR-DA-028: the bootstrap holds the production GPU lock (GPU_LOCK); it never acts on a waived grant."""
+    from .authority import decide
+
+    decision = decide("launch_workorder", request, afo=eff, log=False)
+    require(decision.allow, "BCD_SERVICE_ACTION_REFUSED")
+    require(decision.auth_code != "AUTH_OK_OWNER_WAIVER", "BCD_OWNER_WAIVER_REFUSED")
+
+
 def census(client):
     """Bounded complete native inventory, including archives/removal; unknown is busy."""
     rows, offset, total = [], 0, None
@@ -162,7 +171,6 @@ def _coordinate(
     from ..lrtx import stack
     from . import line_recovery_control as C
     from . import owner_supervised_development as D
-    from .authority import decide
     from .line_launcher import LineConfig, ShellHost
     from .line_orders import Placer
     from .operations import Intent
@@ -219,7 +227,7 @@ def _coordinate(
     from .line_native_transport import require_context
 
     eff = load()
-    require(decide("launch_workorder", request, afo=eff, log=False).allow, "BCD_SERVICE_ACTION_REFUSED")
+    _launch_decision_allowed(request, eff)
     control = C.configuration(record["control_ref"], eff, request=request)
     native_ref = control.get("native_transport_ref")
     require(os.environ.get("FORGE_DURABLE_NATIVE_HEADER") == "1", "NATIVE_HEADER_OPT_IN_REQUIRED")
@@ -248,7 +256,7 @@ def _coordinate(
         state = intent.read()
         require(state["mode"] == "RUNNING" and state["epoch"] == record["intent_epoch"], "INTENT_CHANGED")
         eff = load()
-        require(decide("launch_workorder", request, afo=eff, log=False).allow, "BCD_SERVICE_ACTION_REFUSED")
+        _launch_decision_allowed(request, eff)
         require(C.configuration(record["control_ref"], eff, request=request)["mission"] == record["mission"], "CONTROL_CHANGED")
         require(placer._act_lock is not None, "ACT_FENCE_LOST")
         native_status(native_path)

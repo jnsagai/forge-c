@@ -1,0 +1,193 @@
+{
+ "base_junit": {
+  "commit": "d6e1dd55",
+  "sha256": "3aa7bac43cf691b6731cae5173d0706c522e3b9d8bb980076c028030bb071fb5"
+ },
+ "failure_table": [
+  {
+   "case": "factory/python/tests/test_afo_m0_policy_authz.py::test_the_shipped_policy_requests_pilot_for_the_production_line_and_acts_only_when_owner_signed",
+   "cause": "fails on d6e1dd55 too",
+   "message": "assert False",
+   "on_d6e1dd55": "failed",
+   "on_hdd_rerun": "not rerun",
+   "state": "failed"
+  },
+  {
+   "case": "factory/python/tests/test_da014_product_role_trial.py::test_preflight_cli_persists_missing_review_without_launching",
+   "cause": "vendor datasheet absent from the checkout",
+   "message": "failed on setup with \"FileNotFoundError: ../0002-arm_55_rcc_st/inputs/DS14791-rev9-stm32n6x5-x7-datasheet.md\"",
+   "on_d6e1dd55": "error",
+   "on_hdd_rerun": "error",
+   "state": "error"
+  },
+  {
+   "case": "factory/python/tests/test_da014_product_role_trial.py::test_real_prepared_scope_preflight_uses_launch_section_inventory",
+   "cause": "vendor datasheet absent from the checkout",
+   "message": "FileNotFoundError: ../0002-arm_55_rcc_st/inputs/DS14791-rev9-stm32n6x5-x7-datasheet.md",
+   "on_d6e1dd55": "failed",
+   "on_hdd_rerun": "failed",
+   "state": "failed"
+  },
+  {
+   "case": "factory/python/tests/test_grouped_native_admission.py::test_signed_grouped_order_admission_uses_existing_line_and_mission[False]",
+   "cause": "tmpfs-only setup: the grouped fixture needs the checkout's Git common directory and private line paths on the HDD layout",
+   "message": "failed on setup with \"forge_factory.afo.durable.Refused: SOURCE_GROUPED_ORDER_BINDING_CHANGED:CPU_LINE_SCOPE_INVALID\"",
+   "on_d6e1dd55": "error",
+   "on_hdd_rerun": "pass",
+   "state": "error"
+  },
+  {
+   "case": "factory/python/tests/test_grouped_native_admission.py::test_signed_grouped_order_admission_uses_existing_line_and_mission[True]",
+   "cause": "tmpfs-only setup: the grouped fixture needs the checkout's Git common directory and private line paths on the HDD layout",
+   "message": "failed on setup with \"forge_factory.afo.durable.Refused: SOURCE_GROUPED_ORDER_BINDING_CHANGED:CPU_LINE_SCOPE_INVALID\"",
+   "on_d6e1dd55": "error",
+   "on_hdd_rerun": "pass",
+   "state": "error"
+  },
+  {
+   "case": "factory/python/tests/test_heterogeneous_preflight.py::test_native_worker_exit_before_attempt_keeps_report_unselected",
+   "cause": "needs a live CPU worker",
+   "message": "ValueError: not enough values to unpack (expected 1, got 0)",
+   "on_d6e1dd55": "failed",
+   "on_hdd_rerun": "not rerun",
+   "state": "failed"
+  },
+  {
+   "case": "factory/python/tests/test_heterogeneous_preflight.py::test_native_worker_termination_and_checkpoint_reuse[deadline]",
+   "cause": "needs a live CPU worker",
+   "message": "AssertionError: The real worker never entered the blocked diagram tool",
+   "on_d6e1dd55": "failed",
+   "on_hdd_rerun": "not rerun",
+   "state": "failed"
+  },
+  {
+   "case": "factory/python/tests/test_heterogeneous_preflight.py::test_native_worker_termination_and_checkpoint_reuse[explicit-stop]",
+   "cause": "needs a live CPU worker",
+   "message": "AssertionError: The real worker never entered the blocked diagram tool",
+   "on_d6e1dd55": "failed",
+   "on_hdd_rerun": "not rerun",
+   "state": "failed"
+  },
+  {
+   "case": "factory/python/tests/test_line_conductor_m3.py::test_the_work_order_cli_takes_the_campaign_quality_block",
+   "cause": "vendor datasheet absent from the checkout",
+   "message": "FileNotFoundError: ../0002-arm_55_rcc_st/inputs/DS14791-rev9-stm32n6x5-x7-datasheet.md",
+   "on_d6e1dd55": "failed",
+   "on_hdd_rerun": "not rerun",
+   "state": "failed"
+  },
+  {
+   "case": "factory/python/tests/test_line_soak_prerequisites.py::test_finite_trial_is_explicit_not_role_competence_or_campaign_authority",
+   "cause": "skill/MCP preflight of the host",
+   "message": "forge_factory.afo.durable.Refused: LINE_SOAK_SKILL_OR_MCP_PREFLIGHT_FAILED:",
+   "on_d6e1dd55": "failed",
+   "on_hdd_rerun": "not rerun",
+   "state": "failed"
+  },
+  {
+   "case": "factory/python/tests/test_line_soak_prerequisites.py::test_native_output_lower_bound_cannot_exceed_measured_role_context",
+   "cause": "skill/MCP preflight of the host",
+   "message": "AssertionError: Regex pattern did not match.",
+   "on_d6e1dd55": "failed",
+   "on_hdd_rerun": "not rerun",
+   "state": "failed"
+  },
+  {
+   "case": "factory/python/tests/test_line_soak_prerequisites.py::test_real_role_validator_not_qualified_flag_or_source_eligibility",
+   "cause": "skill/MCP preflight of the host",
+   "message": "forge_factory.afo.durable.Refused: LINE_SOAK_SKILL_OR_MCP_PREFLIGHT_FAILED:",
+   "on_d6e1dd55": "failed",
+   "on_hdd_rerun": "not rerun",
+   "state": "failed"
+  },
+  {
+   "case": "factory/python/tests/test_modelservice_external_mode.py::test_owner_lane_pinned_sources_are_untouched",
+   "cause": "fails on d6e1dd55 too (pinned llm_gateway.py differs)",
+   "message": "AssertionError: llm_gateway.py",
+   "on_d6e1dd55": "failed",
+   "on_hdd_rerun": "not rerun",
+   "state": "failed"
+  },
+  {
+   "case": "factory/python/tests/test_native_experiment_manifest.py::test_selected_manifest_intersects_real_fixture_grants_and_prepared_source",
+   "cause": "tmpfs-only setup: the grouped fixture needs the checkout's Git common directory and private line paths on the HDD layout",
+   "message": "failed on setup with \"forge_factory.afo.durable.Refused: SOURCE_GROUPED_ORDER_BINDING_CHANGED:CPU_LINE_SCOPE_INVALID\"",
+   "on_d6e1dd55": "error",
+   "on_hdd_rerun": "pass",
+   "state": "error"
+  },
+  {
+   "case": "factory/python/tests/test_native_experiment_owner_waiver.py::test_t22_manifest_selection_with_waived_control_and_manifest",
+   "cause": "tmpfs-only setup: the grouped fixture needs the checkout's Git common directory and private line paths on the HDD layout",
+   "message": "failed on setup with \"forge_factory.afo.durable.Refused: SOURCE_GROUPED_ORDER_BINDING_CHANGED:CPU_LINE_SCOPE_INVALID\"",
+   "on_d6e1dd55": "absent",
+   "on_hdd_rerun": "pass",
+   "state": "error"
+  }
+ ],
+ "new_failures_against_d6e1dd55": [],
+ "not_failing_on_d6e1dd55_tmpfs": [
+  "factory/python/tests/test_native_experiment_owner_waiver.py::test_t22_manifest_selection_with_waived_control_and_manifest"
+ ],
+ "runs": [
+  {
+   "cases": 1441,
+   "clean_tree": true,
+   "error": 5,
+   "failed": 10,
+   "head": "5be5bdda9dab6bdb298cb8b2cbfe3217fe1a08ff",
+   "junit_sha256": "3b680021f7e6fc6408d4347142697cb065d3368c7067d4c31b19f844df9cebda",
+   "label": "focused W0 P2 list + P0 tool tests, tmpfs",
+   "not_passing": [
+    "factory/python/tests/test_afo_m0_policy_authz.py::test_the_shipped_policy_requests_pilot_for_the_production_line_and_acts_only_when_owner_signed",
+    "factory/python/tests/test_da014_product_role_trial.py::test_preflight_cli_persists_missing_review_without_launching",
+    "factory/python/tests/test_da014_product_role_trial.py::test_real_prepared_scope_preflight_uses_launch_section_inventory",
+    "factory/python/tests/test_grouped_native_admission.py::test_signed_grouped_order_admission_uses_existing_line_and_mission[False]",
+    "factory/python/tests/test_grouped_native_admission.py::test_signed_grouped_order_admission_uses_existing_line_and_mission[True]",
+    "factory/python/tests/test_heterogeneous_preflight.py::test_native_worker_exit_before_attempt_keeps_report_unselected",
+    "factory/python/tests/test_heterogeneous_preflight.py::test_native_worker_termination_and_checkpoint_reuse[deadline]",
+    "factory/python/tests/test_heterogeneous_preflight.py::test_native_worker_termination_and_checkpoint_reuse[explicit-stop]",
+    "factory/python/tests/test_line_conductor_m3.py::test_the_work_order_cli_takes_the_campaign_quality_block",
+    "factory/python/tests/test_line_soak_prerequisites.py::test_finite_trial_is_explicit_not_role_competence_or_campaign_authority",
+    "factory/python/tests/test_line_soak_prerequisites.py::test_native_output_lower_bound_cannot_exceed_measured_role_context",
+    "factory/python/tests/test_line_soak_prerequisites.py::test_real_role_validator_not_qualified_flag_or_source_eligibility",
+    "factory/python/tests/test_modelservice_external_mode.py::test_owner_lane_pinned_sources_are_untouched",
+    "factory/python/tests/test_native_experiment_manifest.py::test_selected_manifest_intersects_real_fixture_grants_and_prepared_source",
+    "factory/python/tests/test_native_experiment_owner_waiver.py::test_t22_manifest_selection_with_waived_control_and_manifest"
+   ],
+   "pass": 1418,
+   "skipped": 8,
+   "skipped_cases": {
+    "factory/python/tests/test_afo_m4_recovery.py::test_bundles_from_real_failed_runs_and_none_for_a_passing_one": "WO-0002B-STM32N6-RCC-HAL-r148 not on this host",
+    "factory/python/tests/test_afo_m4_recovery.py::test_conductor_recovery_path_end_to_end_with_a_real_failed_workspace": "WO-0002B-STM32N6-RCC-HAL-r148 not on this host",
+    "factory/python/tests/test_afo_m4_recovery.py::test_real_failed_gates_by_phase_are_product_quality_with_a_rule_or_blocked[WO-0002A-STM32N6-RCC-LL-r153-SWE.3]": "WO-0002A-STM32N6-RCC-LL-r153 not on this host",
+    "factory/python/tests/test_afo_m4_recovery.py::test_real_failed_gates_by_phase_are_product_quality_with_a_rule_or_blocked[WO-0002B-STM32N6-RCC-HAL-r142-SWE.2]": "WO-0002B-STM32N6-RCC-HAL-r142 not on this host",
+    "factory/python/tests/test_afo_m4_recovery.py::test_real_failed_gates_by_phase_are_product_quality_with_a_rule_or_blocked[WO-0002B-STM32N6-RCC-HAL-r146-SWE.4]": "WO-0002B-STM32N6-RCC-HAL-r146 not on this host",
+    "factory/python/tests/test_afo_m4_recovery.py::test_real_failed_gates_by_phase_are_product_quality_with_a_rule_or_blocked[WO-0002B-STM32N6-RCC-HAL-r148-SWE.3]": "WO-0002B-STM32N6-RCC-HAL-r148 not on this host",
+    "factory/python/tests/test_afo_m4_recovery.py::test_real_failed_gates_by_phase_are_product_quality_with_a_rule_or_blocked[WO-0002B-STM32N6-RCC-HAL-r153-SWE.1]": "WO-0002B-STM32N6-RCC-HAL-r153 not on this host",
+    "factory/python/tests/test_line_conductor_m3.py::test_act_dry_run_replay_over_todays_line_state": "FORGE_M3_REPLAY_DIR (read-only copy of the <host> line state) not given"
+   },
+   "start": "2026-12-20T01:18:44Z",
+   "trial": "w0-p2clean-mem-5be5bdda-20261220T011844Z"
+  },
+  {
+   "cases": 59,
+   "clean_tree": true,
+   "error": 1,
+   "failed": 1,
+   "head": "5be5bdda9dab6bdb298cb8b2cbfe3217fe1a08ff",
+   "junit_sha256": "8a11884ec01ea755cc1d8d80dfdf139bb0051aade1f7a0905fcbf3a86c1e965a",
+   "label": "T22-dependent files on the HDD layout (sibling worktree)",
+   "not_passing": [
+    "factory/python/tests/test_da014_product_role_trial.py::test_preflight_cli_persists_missing_review_without_launching",
+    "factory/python/tests/test_da014_product_role_trial.py::test_real_prepared_scope_preflight_uses_launch_section_inventory"
+   ],
+   "pass": 57,
+   "skipped": 0,
+   "skipped_cases": {},
+   "start": "2026-12-20T01:26:23Z",
+   "trial": "w0-p2clean-hdd-5be5bdda-20261220T012623Z"
+  }
+ ],
+ "schema": "forge-c/w0-qualification-summary/1"
+}

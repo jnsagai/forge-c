@@ -16,6 +16,13 @@ The [editable draw.io file](../architecture/Forge-C_Fabro_DarkFactory_v0.4.drawi
 
 **Optimization plane:** Per-role token and turn budgets, small JSON status payloads and artifact references; avoid rationale in logs but include complete rationale required in detailed ASPICE workproducts. Compiler outputs stay in evidence, not prompt context. No degradation of coverage/analysis/inspection requirements for token savings.
 
+## Autonomic control pattern (proposed extension)
+
+[Safety-bounded hierarchical MAPE-K](SELF-OPTIMIZING-FACTORY.md) maps the existing supervisor, CRE/CAPA,
+continuous-improvement and admission mechanisms to coordinated autonomic loops. It preserves the authority
+of the existing protection and release controls; an advisory evidence crosswalk does not authorize promotion.
+
 ## Intentional release semantics
 
 The Release Manager is an AI collector; the hash-based packager is a deterministic service. Package status can be `READY_FOR_OFFLINE_REVIEW` or `BLOCKED` only; neither is safety approval or production-release authorization. No internet connection or commercial runtime tool is required by the design. Full MISRA coverage and qualification still require separate safety assurance arrangements.
+

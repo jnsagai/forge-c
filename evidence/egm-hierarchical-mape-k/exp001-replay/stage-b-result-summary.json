@@ -1,0 +1,328 @@
+{
+ "schema": "forge-c/exp001-stage-b-result-summary/1",
+ "source_result_sha256": "404a5648bdd02c3eba5b211d8ac072e691a8b782c957a448c17117edafc7e310",
+ "mode": "RETROSPECTIVE",
+ "status": "COMPLETE",
+ "decision": "INCONCLUSIVE",
+ "rule": "F1",
+ "conclusion": "NO_DEMONSTRATED_EFFICIENCY_GAIN",
+ "recommendation": "KEEP_CURRENT_INSTRUCTION",
+ "acceptance": "DESCRIPTIVE_ONLY",
+ "et": {
+  "lower": -0.023371545716754788,
+  "mean": 0.060607327757966706,
+  "n": 16,
+  "sd": 0.15759955219144817,
+  "upper": 0.1445862012326882
+ },
+ "ew": {
+  "lower": -0.04021477677448078,
+  "mean": 0.057778087211692544,
+  "n": 16,
+  "sd": 0.1838990074905815,
+  "upper": 0.15577095119786588
+ },
+ "not_assessed": [
+  "2",
+  "3-B1 non-inferiority",
+  "3-B2"
+ ],
+ "limitations": [
+  "Fixed retrospective cohort r24/r25; r23 excluded for strict source-chain failure C5.",
+  "Earlier historical population summaries and feasibility probes existed before registration; not blind or prospective.",
+  "Historical capture coverage is unknown; inference applies only to surviving eligible evidence.",
+  "A single pinned Inspector batch is a screen; production promotion requires separate qualification and owner authorization.",
+  "Stage B was amended on 2026-12-23, after registration and after outcomes existed for the first two cases; the interim look was not part of the registered protocol.",
+  "The interim rule can only stop. It adds no route to BETTER, and it lowers the chance of confirming a real saving.",
+  "A futility stop means that a 10% token saving was not demonstrated in 16 cases. It is not evidence that the two instructions are equal in token use or in quality; acceptance was not assessed."
+ ],
+ "population_count": 141,
+ "eligible": 104,
+ "exclusion_counts": {
+  "INSPECTION_TARGET_ABSENT": 5,
+  "INSPECTION_UNREBUILDABLE": 31,
+  "RETRY_CONTEXT": 1
+ },
+ "sampled": 16,
+ "ledger_complete": true,
+ "g_valid_by_arm": {
+  "control": 16,
+  "variant": 16
+ },
+ "registration_sha256": "daa34c989e3709aac02c90cc213dd79b522c9b91f0c3b4c30abd78f7564b0795",
+ "manifest_sha256": "960ab9ce171462b87e1cf8df9be2e9f511f27369da011b54e2f657ffc66985ba",
+ "cases": [
+  {
+   "case": "2a4503540d5ae6531b1edaa5c4808ad2a8613ac38d9489d5286baccb0684619c",
+   "control": {
+    "output_tokens": 14328,
+    "total_ms": 1643412.084,
+    "finish_reason": "stop",
+    "gate_g": "VALID",
+    "accepted": null
+   },
+   "variant": {
+    "output_tokens": 14773,
+    "total_ms": 1701336.336,
+    "finish_reason": "stop",
+    "gate_g": "VALID",
+    "accepted": null
+   }
+  },
+  {
+   "case": "3fcde26934a0fd04e3e25e88bf8d15baa0925fccf642c2e7b2889b717241977a",
+   "control": {
+    "output_tokens": 12866,
+    "total_ms": 1769335.223,
+    "finish_reason": "stop",
+    "gate_g": "VALID",
+    "accepted": null
+   },
+   "variant": {
+    "output_tokens": 11578,
+    "total_ms": 1579935.113,
+    "finish_reason": "stop",
+    "gate_g": "VALID",
+    "accepted": null
+   }
+  },
+  {
+   "case": "41ebbb65c081fb2e9fb53760d48b9058f220b68cb41f8df8456a4bac4c500f23",
+   "control": {
+    "output_tokens": 13426,
+    "total_ms": 1449095.09,
+    "finish_reason": "stop",
+    "gate_g": "VALID",
+    "accepted": null
+   },
+   "variant": {
+    "output_tokens": 13850,
+    "total_ms": 1503295.011,
+    "finish_reason": "stop",
+    "gate_g": "VALID",
+    "accepted": null
+   }
+  },
+  {
+   "case": "4dc4a64d45afafd861f6bcbaaa6a3898543744bd3eb079d50949424df852a7ba",
+   "control": {
+    "output_tokens": 11082,
+    "total_ms": 1431877.054,
+    "finish_reason": "stop",
+    "gate_g": "VALID",
+    "accepted": null
+   },
+   "variant": {
+    "output_tokens": 11507,
+    "total_ms": 1443990.407,
+    "finish_reason": "stop",
+    "gate_g": "VALID",
+    "accepted": null
+   }
+  },
+  {
+   "case": "4dcfce258385ab395ba9b7b4bc6afbffd08175ef2e4e05c9a9e29c9e0a7b469a",
+   "control": {
+    "output_tokens": 14409,
+    "total_ms": 1644795.82,
+    "finish_reason": "stop",
+    "gate_g": "VALID",
+    "accepted": null
+   },
+   "variant": {
+    "output_tokens": 14678,
+    "total_ms": 1659223.827,
+    "finish_reason": "stop",
+    "gate_g": "VALID",
+    "accepted": null
+   }
+  },
+  {
+   "case": "5192ddf9e7a75248e051519dc8442bc1ef8926c372c5d5d15da17f8559d6944a",
+   "control": {
+    "output_tokens": 12061,
+    "total_ms": 1673347.876,
+    "finish_reason": "stop",
+    "gate_g": "VALID",
+    "accepted": null
+   },
+   "variant": {
+    "output_tokens": 14824,
+    "total_ms": 1649646.273,
+    "finish_reason": "stop",
+    "gate_g": "VALID",
+    "accepted": null
+   }
+  },
+  {
+   "case": "5827c895c444181be9411af2357a313f9df34c990b8d4b77dc6e1fc4c5b1df81",
+   "control": {
+    "output_tokens": 12815,
+    "total_ms": 1307796.086,
+    "finish_reason": "stop",
+    "gate_g": "VALID",
+    "accepted": null
+   },
+   "variant": {
+    "output_tokens": 12236,
+    "total_ms": 1234486.106,
+    "finish_reason": "stop",
+    "gate_g": "VALID",
+    "accepted": true
+   }
+  },
+  {
+   "case": "5e840726e84b9d664a8aa1b7c040174d9e44bec4856394c93c73ce49ed6f4fec",
+   "control": {
+    "output_tokens": 13653,
+    "total_ms": 1359389.284,
+    "finish_reason": "stop",
+    "gate_g": "VALID",
+    "accepted": false
+   },
+   "variant": {
+    "output_tokens": 13851,
+    "total_ms": 1393163.85,
+    "finish_reason": "stop",
+    "gate_g": "VALID",
+    "accepted": true
+   }
+  },
+  {
+   "case": "699c2f9a25bc5ec0465c610f04b90a43800b429dd1ea8443e27ec3907d5dcf5c",
+   "control": {
+    "output_tokens": 11828,
+    "total_ms": 1391693.755,
+    "finish_reason": "stop",
+    "gate_g": "VALID",
+    "accepted": null
+   },
+   "variant": {
+    "output_tokens": 13124,
+    "total_ms": 1591752.567,
+    "finish_reason": "stop",
+    "gate_g": "VALID",
+    "accepted": null
+   }
+  },
+  {
+   "case": "8aa6f6ca3d43a250efe9bf15402084ce50c85fc3fccf3d5e5bacdc39b5f2a41b",
+   "control": {
+    "output_tokens": 13993,
+    "total_ms": 1570647.296,
+    "finish_reason": "stop",
+    "gate_g": "VALID",
+    "accepted": null
+   },
+   "variant": {
+    "output_tokens": 14025,
+    "total_ms": 1582104.109,
+    "finish_reason": "stop",
+    "gate_g": "VALID",
+    "accepted": null
+   }
+  },
+  {
+   "case": "a0a533c89ca9cd168f6d17651d66553b98ec4eec10c438a0ad1b6805c8db4ed8",
+   "control": {
+    "output_tokens": 12266,
+    "total_ms": 1331862.777,
+    "finish_reason": "stop",
+    "gate_g": "VALID",
+    "accepted": null
+   },
+   "variant": {
+    "output_tokens": 13783,
+    "total_ms": 1802971.726,
+    "finish_reason": "stop",
+    "gate_g": "VALID",
+    "accepted": null
+   }
+  },
+  {
+   "case": "a119cbbb59d25ee4830d40477bd16c547caea26684766259f387c74d46c3c5e2",
+   "control": {
+    "output_tokens": 13871,
+    "total_ms": 1521082.077,
+    "finish_reason": "stop",
+    "gate_g": "VALID",
+    "accepted": null
+   },
+   "variant": {
+    "output_tokens": 13647,
+    "total_ms": 1467745.507,
+    "finish_reason": "stop",
+    "gate_g": "VALID",
+    "accepted": null
+   }
+  },
+  {
+   "case": "bdfd0110c7e82666182b013fbbe46f6e00fc944770fe75125e2bfcd2ccc65bdd",
+   "control": {
+    "output_tokens": 7896,
+    "total_ms": 804741.539,
+    "finish_reason": "stop",
+    "gate_g": "VALID",
+    "accepted": null
+   },
+   "variant": {
+    "output_tokens": 13952,
+    "total_ms": 1502708.091,
+    "finish_reason": "stop",
+    "gate_g": "VALID",
+    "accepted": null
+   }
+  },
+  {
+   "case": "cb092fa948ccefec34d08dd79e686da5e2c2b794b815e4c36502d20294a5db4c",
+   "control": {
+    "output_tokens": 13499,
+    "total_ms": 1452736.584,
+    "finish_reason": "stop",
+    "gate_g": "VALID",
+    "accepted": null
+   },
+   "variant": {
+    "output_tokens": 12249,
+    "total_ms": 1269983.504,
+    "finish_reason": "stop",
+    "gate_g": "VALID",
+    "accepted": null
+   }
+  },
+  {
+   "case": "cf60352567971016e189e1cd3eecbba70f8e0fb80f4f6a092c62b8a234cc0787",
+   "control": {
+    "output_tokens": 13680,
+    "total_ms": 1658714.471,
+    "finish_reason": "stop",
+    "gate_g": "VALID",
+    "accepted": null
+   },
+   "variant": {
+    "output_tokens": 13527,
+    "total_ms": 1587973.946,
+    "finish_reason": "stop",
+    "gate_g": "VALID",
+    "accepted": null
+   }
+  },
+  {
+   "case": "fd2bd2051d3b7d6c194d3d96d0afa7432d64b2674039f0ee6dec0d30493a3347",
+   "control": {
+    "output_tokens": 14298,
+    "total_ms": 1649077.369,
+    "finish_reason": "stop",
+    "gate_g": "VALID",
+    "accepted": null
+   },
+   "variant": {
+    "output_tokens": 16049,
+    "total_ms": 1899444.009,
+    "finish_reason": "stop",
+    "gate_g": "VALID",
+    "accepted": null
+   }
+  }
+ ]
+}

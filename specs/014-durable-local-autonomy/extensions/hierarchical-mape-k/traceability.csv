@@ -1,0 +1,15 @@
+requirement,architecture,blockers,contract,task,verification,status
+HM-R01,MAPEK-R3,R2-B01/R2-B03,C01,HM-T03,HM-V01 Signed manifest and exact role records including missing expired revoked and mismatched scope,PLANNED
+HM-R02,MAPEK-R2,R2-B01,C02,HM-T04,HM-V02 Lost acknowledgment and duplicate or foreign native run reconciliation,PLANNED
+HM-R03,MAPEK-R2,R2-B01,C02,HM-T04,HM-V03 Deadline revocation stopped child provider quiescence and concurrent unrelated job,PLANNED
+HM-R04,MAPEK-R2,R2-B03,C03,HM-T03,HM-V04 Two roles private admission CPU-only placement and representative full context,PLANNED
+HM-R05,MAPEK-R3,R2-B02,C04,HM-T05,HM-V05 Same logical packet with different emitted bytes and CRE decision from another tree,PLANNED
+HM-R06,MAPEK-R4,R2-B04,C05,HM-T06,HM-V06 Distinct orders joined request IDs and complete interrupted/refused/retried accounting,PLANNED
+HM-R07,MAPEK-R1,R2-B01/R2-B04,C02/C05,HM-T06,HM-V07 Exact full product handoff accepted and pilot or foreign-run receipt refused,PLANNED
+HM-R08,MAPEK-R4,R2-B02/R2-B04,C01/C04/C05,HM-T07,HM-V08 Matched positive and seeded defect repeated controls and protected holdout,PLANNED
+HM-R09,MAPEK-R1,R2-B05,C06,HM-T09,HM-V09 Exact settled ordinal and identical native Inspector inputs plus stale receipt refusal,PLANNED
+HM-R10,MAPEK-R1,R2-B05,C06,HM-T09,HM-V10 Same-order disable clears both native surfaces and preserves sealed report during late publication,PLANNED
+HM-R11,MAPEK-R2,R2-B06,C06,HM-T09,HM-V11 Original locks hard-stopped child cumulative restart budget and resource guard,PLANNED
+HM-R12,MAPEK-R3,R2-B02,C01/C04/C05,HM-T10,HM-V12 Reopen CAPA or stale evidence retraction and exact CRE prevention binding,PLANNED
+HM-R13,MAPEK-R1,,C05/C06,HM-T07,HM-V13 At least two module shapes and appropriate negative and positive controls,PLANNED
+HM-R14,MAPEK-R5,,C01/C02/C06,HM-T10,HM-V14 Stage-specific grant at actual effect plus rollback and knowledge retraction,PLANNED

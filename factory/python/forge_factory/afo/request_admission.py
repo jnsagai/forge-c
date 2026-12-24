@@ -11,17 +11,44 @@ from .durable import Refused
 from .mission_ledger import MissionLedger
 
 
-def reserve(store, binding, body, *, eff=None, measurement=None):
-    from . import local_agent
-    from .policy import load
+def _require_cpu_job(job, profile_sha256, runtime_ref):
+    control = job.get("line_role_authority_ref") if isinstance(job, dict) else None
+    if (not isinstance(job, dict) or not profile_sha256 or job.get("profile") != "cpu" or job.get("profile_sha256") != profile_sha256
+            or not isinstance(control, dict) or set(control) != {"path", "sha256"}):
+        raise Refused("COMPUTE_DURABLE_JOB_SCOPE_MISMATCH")
+    from .line_recovery_control import read
 
-    eff = eff or load()
+    if runtime_ref is None or read(control).get("cpu_runtime_ref") != runtime_ref:
+        raise Refused("COMPUTE_DURABLE_RUNTIME_SCOPE_MISMATCH")
+
+
+def require_binding_access(store, binding, *, cpu_profile_sha256=None, cpu_runtime_ref=None):
+    from .product_job import _require_model_access_in
+
     if (
         not isinstance(binding, dict)
         or not {"job_id", "nonce", "request_id"} <= set(binding)
         or not set(binding) <= {"job_id", "nonce", "request_id", "role"}
+        or any(not isinstance(binding[key], str) for key in ("job_id", "nonce", "request_id"))
     ):
         raise Refused("GENERATION_BINDING_REQUIRED")
+    with store.tx() as c:
+        MissionLedger._request_binding_in(c, binding["request_id"], binding["job_id"], conflict="REQUEST_ID_REBOUND")
+        _require_model_access_in(c, binding["job_id"], required=True)
+        if cpu_profile_sha256 is not None:
+            job_id = binding["job_id"]
+            query = ("SELECT record FROM afo_product_jobs WHERE job_id=?" if job_id.startswith("afo-product-")
+                     else "SELECT record FROM afo_local_agent_jobs WHERE job_id=?")
+            row = c.execute(query, (job_id,)).fetchone()
+            _require_cpu_job(json.loads(row[0]) if row else {}, cpu_profile_sha256, cpu_runtime_ref)
+
+
+def reserve(store, binding, body, *, eff=None, measurement=None):
+    from . import local_agent
+    from .policy import load
+
+    require_binding_access(store, binding)
+    eff = eff or load()
     product = binding["job_id"].startswith("afo-product-")
     if product:
         from types import SimpleNamespace
@@ -66,7 +93,8 @@ def reserve(store, binding, body, *, eff=None, measurement=None):
             time.time() < job["deadline_epoch"]
             and eff.sha256 == job["policy_sha256"]
             and (product or local_agent.enabled(job["role"], eff))
-            and local_agent.authorized_job(order, eff, job)
+            and (local_agent.authorized_job(order, eff, job, runtime=True) if job.get("grouped_source_ref")
+                 else local_agent.authorized_job(order, eff, job))
         )
 
     measured = measurement if measurement is not None else measure_request(body)
@@ -78,6 +106,8 @@ def reserve(store, binding, body, *, eff=None, measurement=None):
     from .provider_recovery import current_instance
 
     provider_instance = current_instance()
+    if isinstance(provider_instance, dict) and provider_instance.get("profile") == "cpu":
+        _require_cpu_job(job, provider_instance.get("profile_sha256"), provider_instance.get("cpu_runtime_ref"))
     if measurement is not None and measured.get("provider_instance_sha256") != digest(provider_instance):
         raise Refused("NATIVE_MEASUREMENT_PROVIDER_CHANGED")
     caps = [body[k] for k in ("max_tokens", "max_completion_tokens") if body.get(k) is not None]
@@ -179,12 +209,15 @@ def start(store, rec, body):
     from .durable import digest
     from .policy import load
 
-    eff = load()
     with store.tx() as c:
+        pending = MissionLedger._request_binding_in(c, rec["request_id"], rec["job_id"], conflict="REQUEST_START_FENCED")
+        if pending is None:
+            raise Refused("REQUEST_START_FENCED")
         if rec["job_id"].startswith("afo-product-"):
             row = c.execute("SELECT record FROM afo_product_jobs WHERE job_id=?", (rec["job_id"],)).fetchone()
         else:
             row = c.execute("SELECT record FROM afo_local_agent_jobs WHERE job_id=?", (rec["job_id"],)).fetchone()
+    eff = load()
     job = json.loads(row[0]) if row else {}
     order = store.order(job["order_id"]) if job else None
     line_product = rec["job_id"].startswith("afo-product-") and job.get("line_role_authority_ref")
@@ -208,6 +241,8 @@ def start(store, rec, body):
         from .provider_recovery import current_instance
 
         instance = current_instance()
+        if isinstance(instance, dict) and instance.get("profile") == "cpu":
+            _require_cpu_job(job, instance.get("profile_sha256"), instance.get("cpu_runtime_ref"))
         if instance is not None or rec.get("provider_instance") is not None:
             if digest(instance) != rec.get("provider_instance_sha256"):
                 return False
@@ -217,8 +252,10 @@ def start(store, rec, body):
             and time.time() < job["deadline_epoch"]
             and eff.sha256 == job["policy_sha256"]
             and digest(body) == rec["body_sha256"]
-            and (local_agent.authorized_job(order, eff, job) if line_product
+            and (local_agent.authorized_job(order, eff, job, runtime=True) if job.get("grouped_source_ref")
+                 else local_agent.authorized_job(order, eff, job) if line_product or
+                 (isinstance(instance, dict) and instance.get("profile") == "cpu")
                  else local_agent.authorized(order, eff, job["model"]))
         )
 
-    return MissionLedger(store).start_request(rec["request_id"], authorize=authorized)
+    return MissionLedger(store).start_request(rec["request_id"], authorize=authorized, expected_job_id=rec["job_id"])

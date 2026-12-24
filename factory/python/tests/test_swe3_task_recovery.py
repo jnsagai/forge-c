@@ -1520,3 +1520,62 @@ def test_stalled_draft_resumes_after_independent_work_without_reopening_approval
     saved = tasks.checked_receipt(receipt, receipt.stem)
     assert saved["answer"] == {"authority": "sealed source"}
     assert not (root / "offline_review.json").is_file()
+
+
+@pytest.mark.parametrize(
+    ("profile_id", "candidate", "origin", "origin_binding", "expected"),
+    [
+        ("gpu", True, True, True, None),
+        ("cpu", True, False, False, {}),
+        ("cpu", True, True, False, "origin"),
+        ("cpu", False, True, True, "origin"),
+        ("cpu", False, True, False, None),
+        ("cpu", False, False, False, None),
+    ],
+)
+def test_native_entry_reaches_the_adapter_only_for_bound_cpu_work(tmp_path, profile_id, candidate, origin,
+                                                                  origin_binding, expected):
+    """C2a.3a: GPU and unbound work never call the native experiment adapter; a candidate names its origin."""
+    work, original = tmp_path / "candidate", tmp_path / "original"
+    for path, present in ((work, candidate), (original, origin_binding)):
+        (path / ".forge-run").mkdir(parents=True)
+        if present:
+            (path / ".forge-run/durable-binding.json").write_text("{}")
+    runner = object.__new__(tasks.TaskRunner)
+    runner.ws, runner.profile = work, {"id": profile_id}
+    if origin:
+        runner.native_origin = original
+    assert runner._native_entry() == ({"origin_ws": original} if expected == "origin" else expected)
+
+
+def test_native_entry_without_the_attribute_matches_no_origin(tmp_path):
+    (tmp_path / ".forge-run").mkdir()
+    (tmp_path / ".forge-run/durable-binding.json").write_text("{}")
+    runner = object.__new__(tasks.TaskRunner)
+    runner.ws, runner.profile = tmp_path, {"id": "cpu"}
+    assert not hasattr(runner, "native_origin") and runner._native_entry() == {}
+
+
+def test_c2a3b_last_note_attempt_reads_only_this_keys_order_local_notes(tmp_path):
+    assert tasks.last_note_attempt(tmp_path / "missing", "k") == 0
+    assert tasks.last_note_attempt(tmp_path, "k") == 0
+    for name in ("k.visit-1.json", "k.visit-3.json", "j.visit-9.json", "k.json", ".publish-x"):
+        (tmp_path / name).write_text("{}")
+    assert tasks.last_note_attempt(tmp_path, "k") == 3
+
+
+def test_c2a3b_experimental_notes_are_published_once_and_ordinary_notes_still_replace(tmp_path):
+    path = tmp_path / "notes" / "k.visit-1.json"
+    note = {"task": "t", "attempt": 1, "request_id": "r1"}
+    raw = tasks.canonical_json(note) + b"\n"
+    tasks.save_note(path, note, True)
+    status = path.stat()
+    assert path.read_bytes() == raw and status.st_mode & 0o777 == 0o600 and status.st_nlink == 1
+    assert not list(path.parent.glob(".publish-*"))
+    tasks.save_note(path, note, True)
+    assert path.read_bytes() == raw and path.stat().st_ino == status.st_ino
+    with pytest.raises(ValueError, match="IMMUTABLE_ARTIFACT_CHANGED"):
+        tasks.save_note(path, {**note, "request_id": "r2"}, True)
+    assert path.read_bytes() == raw and not list(path.parent.glob(".publish-*"))
+    tasks.save_note(path, {**note, "request_id": "r3"}, False)
+    assert tasks.read(path)["request_id"] == "r3"

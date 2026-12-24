@@ -52,7 +52,7 @@ from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from ..common import sha256_file, utc_now
+from ..common import data_root, sha256_file, state_dir, utc_now
 from ..lrtx import stack as ST
 
 SCHEMA = "forge-c/line-launch-attempt/1"
@@ -75,7 +75,7 @@ CODES = {
     "EXPOSE_FAILED": "INFRA", "SMOKE_FAIL": "INFRA",
     "WORKORDER_LAUNCH_FAILED": "WORKORDER", "LAUNCH_NO_RUN_ID": "WORKORDER", "UNEXPECTED_ERROR": "INFRA",
     "QUALITY_FLAG_UNSUPPORTED": "ORDER", "DURABLE_EXECUTION_BUSY": "REFUSED",
-    "STACK_STARTUP_CLEANUP_UNKNOWN": "REFUSED",
+    "STACK_STARTUP_CLEANUP_UNKNOWN": "REFUSED", "CPU_LINE_SCOPE_INVALID": "REFUSED",
 }
 _WO_RX = re.compile(r"^WO-[A-Za-z0-9][A-Za-z0-9-]{2,120}$")
 _EX_RX = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,120}$")
@@ -150,6 +150,47 @@ class LineConfig:
         d["references"] = [str(x) for x in self.references]
         d["guard"] = list(self.guard)
         return d
+
+
+def _require_cpu_line_scope(cfg: LineConfig, profile: str, wo: str, *, durable=False, dry_run=False,
+                            payload_paths=()):
+    """Reject unsafe private-lane paths before reserving an attempt or touching any lock."""
+    if profile != "cpu":
+        return
+    from ..lrtx.profile import _overlap, private_write_file
+
+    production = OMNIVERSE2.resolve()
+    root = cfg.stack_root.resolve()
+    line = cfg.launch_dir.resolve()
+    worktree = cfg.runs_root / wo
+    private_paths = [cfg.repo, cfg.runs_root, cfg.stack_root, cfg.runs_root / ".launch",
+                     cfg.runs_root / ".launch" / wo, worktree, worktree / ".forge-run/launch",
+                     cfg.launch_dir / f"workorder-launch-{wo}.log"]
+    private_paths.extend(path for path in (cfg.inputs_cache, cfg.log) if path is not None)
+    stack_paths = [root / name for name in (
+        "run", "run/stack.lock", "run/holder.pid", "run/services.json", "state", "state/supervisor",
+        "state/supervisor/line-queue.sqlite3", "state/supervisor/line-queue.sqlite3-wal",
+        "state/supervisor/line-queue.sqlite3-shm", "state/supervisor/line-product-launches",
+        "state/workorders", f"state/workorders/{wo}", f"state/workorders/{wo}/workspace/.forge-run",
+        "fabro", "fabro/storage", "fabro/storage/server.lock", "fabro/settings.toml", "fabro/home",
+        "logs", "archives", "cache", "home",
+    )]
+    stack_paths.extend((cfg.gpu_lock, *payload_paths))
+    service_logs = [root / "logs" / name for name in ("provider-holder.log", "gateway.log", "fabro.log",
+                    "api-bridge.log", "compute-author.log", "compute-inspector.log")]
+    if (_overlap(line, production) or any(not path.resolve().is_relative_to(line) for path in private_paths)
+            or any(not path.resolve().is_relative_to(root) for path in stack_paths)
+            or any(path.is_file() and path.stat().st_nlink != 1 for path in (*private_paths, *stack_paths))
+            or any(not private_write_file(root, path) for path in (*service_logs, root / "inference.lock"))
+            or state_dir().resolve() != root / "state" or data_root().resolve() != root
+            or cfg.fabro_host_port == 32397 or (not dry_run and not durable)):
+        raise LaunchError("CPU_LINE_SCOPE_INVALID", "private line paths, state, resource lock or durable launch missing")
+    if cfg.guard and (len(cfg.guard) != 2 or cfg.guard[0] != "bash"
+                      or not Path(cfg.guard[1]).resolve().is_relative_to(line)):
+        raise LaunchError("CPU_LINE_SCOPE_INVALID", "guard must belong to the private line")
+    git_directory = _common_dir(cfg.repo) if cfg.repo.is_dir() else None
+    if not git_directory or not Path(git_directory).resolve().is_relative_to(line):
+        raise LaunchError("CPU_LINE_SCOPE_INVALID", "the source repository has a foreign Git common directory")
 
 
 @dataclass
@@ -608,10 +649,19 @@ def profile_facts(reader: RevReader, profile: str) -> dict:
         raise LaunchError("PROFILE_UNKNOWN", f"{profile} at {reader.sha[:12]}")
     with tempfile.TemporaryDirectory(prefix="line-profile-") as d:
         (Path(d) / f"{profile}.yaml").write_bytes(raw)
+        if profile == "cpu":
+            reference_name = f"{lp.MANAGED_REFERENCE_PROFILE}.yaml"
+            reference = reader.read(f"config/factory/profiles/{reference_name}")
+            if reference is None:
+                raise LaunchError("PROFILE_UNKNOWN", f"{reference_name} at {reader.sha[:12]}")
+            (Path(d) / reference_name).write_bytes(reference)
         try:
             prof = lp.load(profile, directory=Path(d))
         except lp.ProfileRefused as exc:
             raise LaunchError("PROFILE_UNKNOWN", ";".join(exc.issues)) from None
+    if profile == "cpu":
+        models = sorted(lp.role_models(prof).values())
+        return {"ports": dict(prof["deployment"]["ports"]), "served": models, "smoke": [], "managed_models": models}
     served = ST.served_models(prof)
     # alternates first, then the primary the stack starts with: the bash launcher's Ornith -> Qwen order, which
     # leaves the stack serving its own primary model at launch
@@ -749,13 +799,22 @@ def plan_inputs(reader: RevReader, example: str, cfg: LineConfig, wt: Path | Non
     return out
 
 
-def provision_inputs(items: list[dict], wt: Path, cache: Path | None) -> list[dict]:
+def provision_inputs(items: list[dict], wt: Path, cache: Path | None, *, private=False) -> list[dict]:
     for it in items:
         if it["status"] != "COPY":
             continue
         dst = wt / it["path"]
-        dst.parent.mkdir(parents=True, exist_ok=True)
         tmp = dst.with_name(f".{dst.name}.line-copy")
+        if private:
+            from ..lrtx.profile import private_write_file
+
+            targets = [(wt, dst), (wt, tmp)]
+            if cache is not None and it["source"] != "cache":
+                c = _cache_file(cache, it["sha256"])
+                targets += [(cache, c), (cache, c.with_name(f".{c.name}.{os.getpid()}"))]
+            if any(not private_write_file(root, path) for root, path in targets):
+                raise LaunchError("CPU_LINE_SCOPE_INVALID", "redirected private input or cache destination")
+        dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(it["from"], tmp)
         if sha256_file(tmp) != it["sha256"]:  # the source changed between the plan and the copy
             tmp.unlink(missing_ok=True)
@@ -788,6 +847,16 @@ def run_env(cfg: LineConfig, wt: Path, profile: str) -> dict:
     env = {k: v for k, v in os.environ.items() if k not in DROP_ENV}
     env.update(FORGE_REPO_ROOT=str(wt), PYTHONPATH=str(wt / "factory/python"), FORGE_LRTX_ROOT=str(cfg.stack_root),
                FORGE_LRTX_PROFILE=profile, FORGE_FABRO_BIN=cfg.fabro_bin)
+    if profile == "cpu":
+        # The managed child reopens its own line scope from this environment.
+        env.update(FORGE_DATA_ROOT=str(cfg.stack_root), FORGE_STATE_DIR=str(cfg.stack_root / "state"),
+                   FORGE_LINE_LAUNCH_DIR=str(cfg.launch_dir), FORGE_LINE_REPO=str(cfg.repo),
+                   FORGE_LINE_STACK_ROOT=str(cfg.stack_root), FORGE_LINE_RUNS_ROOT=str(cfg.runs_root),
+                   FORGE_LINE_GPU_LOCK=str(cfg.gpu_lock), FORGE_LINE_PYTHON=str(cfg.python),
+                   FORGE_LINE_FABRO_BIN=cfg.fabro_bin, FORGE_LINE_FABRO_PORT=str(cfg.fabro_host_port),
+                   FORGE_LINE_INPUTS_CACHE=str(cfg.inputs_cache) if cfg.inputs_cache else "",
+                   FORGE_LINE_REFERENCES=os.pathsep.join(map(str, cfg.references)),
+                   FORGE_LINE_GUARD=cfg.guard[1] if cfg.guard else "")
     return env
 
 
@@ -1079,9 +1148,14 @@ class Attempt:
                "outcome": result["outcome"], "class": result["class"], "detail": result.get("detail", ""),
                "fabro_run_id": result.get("fabro_run_id"), "steps": self.steps, "step_logs": str(self.logdir)}
         d = (self.worktree / ".forge-run/launch") if self.worktree else (self.cfg.runs_root / ".launch" / self.order.wo)
-        d.mkdir(parents=True, exist_ok=True)
         f = d / f"attempt-{self.number}.json"
         tmp = f.with_suffix(".json.tmp")
+        if self.order.profile == "cpu":
+            from ..lrtx.profile import private_write_file
+
+            if any(not private_write_file(self.cfg.runs_root, path) for path in (f, tmp)):
+                raise LaunchError("CPU_LINE_SCOPE_INVALID", "redirected private launch transcript")
+        d.mkdir(parents=True, exist_ok=True)
         tmp.write_text(json.dumps(doc, indent=1, sort_keys=True, default=str) + "\n")
         os.replace(tmp, f)
         return f
@@ -1135,6 +1209,13 @@ def launch(order: Order, cfg: LineConfig | None = None, *, host=None, procs=None
     procs = procs or ProcFS()
     say = say or (lambda _line: None)
     order.validate()
+    try:
+        _require_cpu_line_scope(cfg, order.profile, order.wo, durable=bool(order.durable_file), dry_run=dry_run,
+                                payload_paths=(Path(order.durable_file),) if order.durable_file else ())
+    except LaunchError as exc:
+        # The private path may be unsafe even for a refusal transcript.
+        return {"work_order": order.wo, "outcome": exc.code, "class": CODES[exc.code],
+                "detail": exc.detail, "attempt": None, "revision": None, "worktree": None, "transcript": None}
     att = Attempt(cfg, order, dry_run)
     result = None
     try:
@@ -1191,7 +1272,8 @@ def _launch_locked(att: Attempt, cfg: LineConfig, order: Order, host, procs, say
     att.worktree = wt
     att.step("worktree", path=str(wt), created=created, head=sha)
     say(f"step worktree ok: {wt} at {sha[:12]} ({'added' if created else 'reused, clean'})")
-    items = provision_inputs(plan_inputs(reader, order.example, cfg, wt), wt, cfg.inputs_cache)
+    items = provision_inputs(plan_inputs(reader, order.example, cfg, wt), wt, cfg.inputs_cache,
+                             **({"private": True} if order.profile == "cpu" else {}))
     att.step("inputs", items=items)
     say(f"step inputs ok: {sum(i['status'] == 'COPIED' for i in items)} copied, "
         f"{sum(i['status'] in ('PRESENT', 'TRACKED') for i in items)} present")
@@ -1268,7 +1350,9 @@ def _launch_locked(att: Attempt, cfg: LineConfig, order: Order, host, procs, say
                 raise LaunchError("SMOKE_FAIL", f"after the serve command exited the server lists {ids}, expected {m}")
             att.step("smoke", model=m, seconds=round(host.monotonic() - t0, 1), listed=ids)
             say(f"step smoke ok: {m} served after the command exited")
-        if not facts["smoke"]:
+        if facts.get("managed_models"):
+            _managed_models_smoke(att, host, facts, env=env, cwd=cwd)
+        elif not facts["smoke"]:
             att.step("smoke", "SKIPPED", reason="profile has no llama-server models")
         _guard(att, host, procs, cfg, say)
         # 6 launch: the work-order CLI inside the stack namespace
@@ -1290,6 +1374,22 @@ def _launch_locked(att: Attempt, cfg: LineConfig, order: Order, host, procs, say
     say(f"LAUNCH {order.wo} rc 0: " + json.dumps({k: js.get(k) for k in ("work_order", "fabro_run_id", "workspace",
                                                                            "intake", "status")}))
     return _result(att, "LAUNCHED", fabro_run_id=rid, workspace=js.get("workspace"))
+
+
+def _managed_models_smoke(att, host, facts, *, env, cwd):
+    """Both pinned resident models must be reported by the existing managed gateway."""
+    expected = facts["managed_models"]
+    rc, out = host.stack(["exec", "--", "curl", "-s", "-m", "5",
+                          f"http://127.0.0.1:{facts['ports']['gateway']}/v1/models"],
+                         env=env, cwd=cwd, log=att.logdir / "smoke-models.log")
+    try:
+        actual = sorted(model["id"] for model in (_last_json(out) or {})["data"])
+    except (KeyError, TypeError, ValueError):
+        actual = None
+    if rc or actual != expected:
+        att.step("smoke_models", "SMOKE_FAIL", expected=expected, listed=actual)
+        raise LaunchError("SMOKE_FAIL", "managed gateway did not report both exact resident models")
+    att.step("smoke_models", models=actual, provider="managed-compute")
 
 
 def _healthy_wait(att: Attempt, cfg: LineConfig, host, env: dict, cwd: Path) -> dict:
@@ -1367,6 +1467,8 @@ def _plan(att: Attempt, cfg: LineConfig, order: Order, host, procs, say) -> dict
                  f"{py} exec -- bash -c 'cd factory/python && exec python -m forge_factory.workorder' "
                  + " ".join(shlex.quote(a) for a in order.workorder_args())):
         say(f"plan run [cwd {wt}/factory/python, FORGE_REPO_ROOT={wt}]: {line}")
+    if facts.get("managed_models"):
+        att.step("smoke_models", "PLANNED", models=facts["managed_models"], port=facts["ports"]["gateway"])
     att.step("launch", "PLANNED", workorder_args=order.workorder_args(), guard=list(cfg.guard))
     if cfg.guard:
         say(f"plan guard: {' '.join(cfg.guard)} <own llama-server pid> before stop, after expose, before launch")
@@ -1396,12 +1498,12 @@ def status(cfg: LineConfig, host=None, procs=None) -> dict:
 
 
 # ---------------------------------------------------------------------------------------------------------- CLI
-def _printer(cfg: LineConfig, echo: bool = True):
+def _printer(cfg: LineConfig, echo: bool = True, *, write_log: bool = True):
     def say(text: str) -> None:
         line = f"{utc_now()[:19]}Z {text}"  # the bash launcher's `date -u +%FT%TZ` prefix
         if echo:
             print(line, flush=True)
-        if cfg.log is not None:
+        if write_log and cfg.log is not None:
             try:
                 with cfg.log.open("a") as fh:
                     fh.write(line + "\n")
@@ -1456,7 +1558,8 @@ def main(argv: list[str] | None = None, *, host=None, procs=None) -> int:
     cfg = _cfg_from_args(a)
     host = host or ShellHost(cfg)
     if a.cmd == "launch":
-        say = _printer(cfg)
+        # CPU refuses using the console until the private transcript location is validated.
+        say = _printer(cfg, write_log=a.profile != "cpu")
         try:
             kw = parse_extra(a.extra)
             for name in EXTRA_FLAGS.values():
@@ -1473,6 +1576,17 @@ def main(argv: list[str] | None = None, *, host=None, procs=None) -> int:
             dummy = Order(wo=a.wo, rev=a.rev, example=a.example, profile=a.profile, model=a.model or a.run_model or "-")
             say(legacy_line(exc.code, exc.detail, dummy))
             return 2
+        if order.profile == "cpu":
+            try:
+                _require_cpu_line_scope(cfg, order.profile, order.wo, durable=bool(order.durable_file), dry_run=a.dry_run,
+                                        payload_paths=(Path(order.durable_file),) if order.durable_file else ())
+            except LaunchError as exc:
+                say(legacy_line(exc.code, exc.detail, order))
+                if a.json:
+                    print(json.dumps({"work_order": order.wo, "outcome": exc.code, "class": CODES[exc.code],
+                                      "detail": exc.detail, "attempt": None, "transcript": None}))
+                return 3
+            say = _printer(cfg)
         say(f"line-launcher start wo={order.wo} rev={order.rev} example={order.example} profile={order.profile} "
             f"model={order.model}{' (dry run)' if a.dry_run else ''}")
         from .line_liveness import ClaimUncertain

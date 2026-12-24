@@ -241,7 +241,85 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="forge_factory.afo.conductor")
     ap.add_argument("--interval", type=float, default=15.0)
     ap.add_argument("--max-cycles", type=int)
+    ap.add_argument("--private-prepared-root", type=Path)
+    ap.add_argument("--private-envelope", type=Path)
+    ap.add_argument("--private-worker-grant")
+    private_actions = ap.add_mutually_exclusive_group()
+    private_actions.add_argument("--reserve-private-product", action="store_true")
+    private_actions.add_argument("--prepare-private-dispatch", action="store_true")
+    private_actions.add_argument("--dispatch-private-native", action="store_true")
+    private_actions.add_argument("--confirm-private-native", action="store_true")
+    private_actions.add_argument("--adopt-private-native", action="store_true")
+    private_actions.add_argument("--settle-private-native", action="store_true")
+    private_actions.add_argument("--settle-ended-private-native", action="store_true")
+    private_actions.add_argument("--finalize-ended-private-native", action="store_true")
+    private_actions.add_argument("--cancel-ended-private-native", action="store_true")
+    private_actions.add_argument("--close-ended-private-before-send", action="store_true")
+    private_actions.add_argument("--reconcile-private-stop", action="store_true")
     a = ap.parse_args(argv)
+    private = (a.private_prepared_root, a.private_envelope, a.private_worker_grant)
+    if (a.reserve_private_product or a.prepare_private_dispatch or a.dispatch_private_native or a.confirm_private_native
+            or a.adopt_private_native or a.settle_private_native or a.settle_ended_private_native or a.finalize_ended_private_native
+            or a.close_ended_private_before_send or a.cancel_ended_private_native or a.reconcile_private_stop
+            or any(value is not None for value in private)):
+        if not all(private) or a.max_cycles != 1:
+            ap.error("Private claim requires the root, envelope, worker grant and --max-cycles 1")
+        from ..common import REPO_ROOT
+        if a.reconcile_private_stop:
+            from .private_stop import exit_code, reconcile_envelope
+
+            result = reconcile_envelope(a.private_prepared_root, REPO_ROOT, a.private_envelope, a.private_worker_grant)
+            print(json.dumps(result, sort_keys=True))
+            return exit_code(result)
+        from .durable import Refused
+        from .private_prepared_launch import (_confirm_prepared_native, claim_prepared_launch, prepare_private_dispatch,
+                                              read_prepared_envelope, reserve_prepared_product)
+        from .queue import QueueError
+
+        try:
+            envelope = read_prepared_envelope(a.private_envelope)
+            action = claim_prepared_launch
+            if a.reserve_private_product:
+                action = reserve_prepared_product
+            elif a.prepare_private_dispatch:
+                action = prepare_private_dispatch
+            elif a.dispatch_private_native:
+                from .private_native_dispatch import dispatch_private_native
+
+                action = dispatch_private_native
+            elif a.confirm_private_native:
+                action = _confirm_prepared_native
+            elif a.settle_private_native:
+                from .private_terminal_settlement import settle_private_native
+
+                action = settle_private_native
+            elif a.settle_ended_private_native:
+                from .private_terminal_settlement import replay_ended_private_native
+
+                action = replay_ended_private_native
+            elif a.finalize_ended_private_native:
+                from .private_terminal_settlement import finalize_ended_private_native
+
+                action = finalize_ended_private_native
+            elif a.cancel_ended_private_native:
+                from .private_native_cancellation import request_ended_private_cancel
+
+                action = request_ended_private_cancel
+            elif a.close_ended_private_before_send:
+                from .private_pre_send_closure import close_ended_private_before_send
+
+                action = close_ended_private_before_send
+            if a.adopt_private_native:
+                result = _confirm_prepared_native(a.private_prepared_root, REPO_ROOT, envelope,
+                                                  a.private_worker_grant, adopt=True)
+            else:
+                result = action(a.private_prepared_root, REPO_ROOT, envelope, a.private_worker_grant)
+        except (Refused, QueueError) as exc:
+            print(json.dumps({"rejected": exc.code}))
+            return 1
+        print(json.dumps(result, sort_keys=True))
+        return 2 if result.get("status") == "SETTLEMENT_REQUIRED" or (
+            a.cancel_ended_private_native and result.get("status") == "CANCEL_ATTENTION") else 0
     return Conductor(a.interval, a.max_cycles).run()
 
 

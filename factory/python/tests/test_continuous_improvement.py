@@ -313,3 +313,183 @@ def test_review_defers_if_live_run_changed(tmp_path):
         store.review(role, cfg, time.time())
     saved = store.status()["recent_proposals"][0]
     assert saved["reviews"] == {"supervisor": "AGREE"} and saved["approval"] is None
+
+
+def observed(store, line, order, run="RUN-001"):
+    """Sealed evidence for one line, order and run from three repeated observations."""
+    facts = {"line": line, "order": order, "run": run, "phase": "SWE.3", "cell": "inspection",
+             "state": "SUCCEEDED", "supervisor": "MAINTENANCE_DISPATCHED", "maintainer": "REPAIR_DIAGNOSIS_REQUIRED",
+             "maintenance_current": True, "progress": {"judged": 36}, "latest_role": "maintainer"}
+    now = time.time()
+    store.watch(line, facts, now - 61, 30)
+    store.watch(line, facts, now - 30, 30)
+    key = store.watch(line, facts, now, 30)
+    assert key
+    return key
+
+
+def proposed(store, line, order):
+    answer = improvement.ModelProposal(question="Why is the diagnosis waiting after dispatch?",
+                                       hypothesis="The maintenance intake may lack a bound diagnosis receipt.")
+    return store.propose(observed(store, line, order), "gpt-subagent", "skill", answer)
+
+
+def reviews_of(store, proposal):
+    with store.connect() as db:
+        return {row["role"]: row["decision"] for row in db.execute(
+            "SELECT role, decision FROM reviews WHERE proposal=?", (proposal,))}
+
+
+def per_line(cfg, role, mapping):
+    cfg["reviewers"][role] = {"heartbeats": mapping}
+
+
+def test_v1_older_other_line_backlog_cannot_hide_a_newer_observed_proposal(tmp_path):
+    """Observed 2026-12-18: 36 queued omniverse2 proposals kept the twin reviewers at 'pending 20'."""
+    store, cfg, _ = setup(tmp_path)
+    for index in range(25):
+        proposed(store, "omniverse2", f"WO-1{index:02d}")
+    newest = proposed(store, "twin", "WO-001")
+    assert store.review("supervisor", cfg, time.time()) == 0
+    assert reviews_of(store, newest) == {"supervisor": "AGREE"}
+
+
+def test_v2_older_deferred_proposals_cannot_hide_the_current_order(tmp_path):
+    store, cfg, _ = setup(tmp_path)
+    deferred = [proposed(store, "twin", f"WO-2{index:02d}") for index in range(25)]
+    current = proposed(store, "twin", "WO-001")
+    assert store.review("supervisor", cfg, time.time()) == 25
+    assert reviews_of(store, current) == {"supervisor": "AGREE"}
+    assert all(reviews_of(store, proposal) == {} for proposal in deferred)
+
+
+def test_v2_newer_deferred_proposals_cannot_hide_an_older_current_one(tmp_path):
+    store, cfg, _ = setup(tmp_path)
+    current = proposed(store, "twin", "WO-001")
+    deferred = [proposed(store, "twin", f"WO-2{index:02d}") for index in range(25)]
+    assert store.review("supervisor", cfg, time.time()) == 25
+    assert reviews_of(store, current) == {"supervisor": "AGREE"}
+    assert all(reviews_of(store, proposal) == {} for proposal in deferred)
+
+
+def test_one_pass_writes_a_bounded_number_of_receipts_for_the_observed_lines(tmp_path, monkeypatch):
+    store, cfg, _ = setup(tmp_path)
+    monkeypatch.setattr(improvement, "REVIEWS_PER_PASS", 2)
+    for index in range(5):
+        proposed(store, "omniverse2", f"WO-1{index}")  # another line: never counted
+    proposed(store, "twin", "WO-200")  # another order: deferred, never counted
+    facts = improvement.review_proposal
+    monkeypatch.setattr(improvement, "review_proposal", lambda role, proposal, evidence, heartbeat: (
+        ("AGREE", "fixture") if evidence["facts"]["order"] != "WO-200" else facts(role, proposal, evidence, heartbeat)))
+    observed_line = [proposed(store, "twin", f"WO-3{index}") for index in range(5)]
+    remaining = []
+    for _ in range(3):
+        remaining.append(store.review("supervisor", cfg, time.time()))
+    assert remaining == [4, 2, 1]  # 2 receipts, then 2, then 1; the deferred proposal stays
+    assert all(reviews_of(store, proposal) == {"supervisor": "AGREE"} for proposal in observed_line)
+
+
+def test_v3_a_line_heartbeat_never_reviews_another_line(tmp_path):
+    store, cfg, _ = setup(tmp_path)
+    fresh_path = cfg["reviewers"]["supervisor"]["heartbeat"]
+    stale = tmp_path / "stale.json"
+    stale.write_text(json.dumps({"updated_at": "2026-01-01T00:00:00Z", "status": "MAINTENANCE_DISPATCHED",
+                                 "order": "WO-001", "fabro_run_id": "RUN-001"}))
+    per_line(cfg, "supervisor", {"twin": fresh_path, "omniverse2": str(stale)})
+    other = proposed(store, "omniverse2", "WO-001")
+    twin = proposed(store, "twin", "WO-001")
+    assert store.review("supervisor", cfg, time.time()) == 0
+    assert reviews_of(store, twin) == {"supervisor": "AGREE"} and reviews_of(store, other) == {}
+
+
+def test_v4_an_unreadable_line_heartbeat_skips_only_that_line(tmp_path):
+    store, cfg, _ = setup(tmp_path)
+    per_line(cfg, "supervisor", {"twin": cfg["reviewers"]["supervisor"]["heartbeat"],
+                                 "omniverse2": str(tmp_path / "missing.json")})
+    malformed = tmp_path / "malformed.json"
+    malformed.write_text("{not json")
+    blind = proposed(store, "omniverse2", "WO-001")
+    twin = proposed(store, "twin", "WO-001")
+    assert store.review("supervisor", cfg, time.time()) == 0
+    assert reviews_of(store, twin) == {"supervisor": "AGREE"} and reviews_of(store, blind) == {}
+    again = proposed(store, "twin", "WO-002")
+    per_line(cfg, "supervisor", {"twin": cfg["reviewers"]["supervisor"]["heartbeats"]["twin"],
+                                 "omniverse2": str(malformed)})
+    assert store.review("supervisor", cfg, time.time()) == 1
+    assert reviews_of(store, again) == {} and reviews_of(store, blind) == {}
+
+
+def test_v5_no_usable_heartbeat_stops_the_pass(tmp_path):
+    store, cfg, _ = setup(tmp_path)
+    stale = tmp_path / "stale.json"
+    stale.write_text(json.dumps({"updated_at": "2026-01-01T00:00:00Z", "status": "MAINTENANCE_DISPATCHED"}))
+    per_line(cfg, "supervisor", {"twin": str(stale), "omniverse2": str(tmp_path / "missing.json")})
+    with pytest.raises(improvement.ObservationUnavailable, match="REVIEWER_HEARTBEAT_STALE"):
+        store.review("supervisor", cfg, time.time())
+    cfg["reviewers"]["supervisor"] = {"heartbeat": str(tmp_path / "missing.json"), "lines": ["twin"]}
+    with pytest.raises(improvement.ObservationUnavailable, match="REVIEWER_HEARTBEAT_STALE"):
+        store.review("supervisor", cfg, time.time())
+
+
+CONFIGURATION = "^Invalid reviewer configuration$"
+HEARTBEATS = "^Invalid reviewer heartbeats$"
+FORM = "^Invalid reviewer heartbeat$"
+LINE_OR_PATH = "^Invalid reviewer heartbeat line or path$"
+ONE_LINE = "^A legacy reviewer heartbeat observes exactly one line$"
+DISTINCT = "^Reviewer heartbeat paths must be distinct across roles and lines$"
+
+
+@pytest.mark.parametrize(("change", "match"), [
+    ({"sources": None}, CONFIGURATION), ({"sources": ["twin"]}, CONFIGURATION),
+    ({"supervisor": "twin.json"}, CONFIGURATION),
+    ({"supervisor": {"heartbeats": {}}}, HEARTBEATS), ({"supervisor": {"heartbeats": ["twin"]}}, HEARTBEATS),
+    ({"supervisor": {"heartbeats": {"twin": "a.json"}, "heartbeat": "a.json"}}, FORM),
+    ({"supervisor": {"heartbeats": {"twin": "a.json"}, "lines": ["twin"]}}, FORM),
+    ({"supervisor": {"heartbeats": {"bad line": "a.json"}}, "sources": {"bad line": "x"}}, LINE_OR_PATH),
+    ({"supervisor": {"heartbeats": {"unknown": "a.json"}}}, LINE_OR_PATH),
+    ({"supervisor": {"heartbeats": {"twin": ""}}}, LINE_OR_PATH), ({"supervisor": {"heartbeats": {"twin": 7}}}, LINE_OR_PATH),
+    ({"supervisor": {"heartbeats": {"twin": "a.json", "omniverse2": "a.json"}}}, DISTINCT),
+    ({"supervisor": {"heartbeat": "a.json", "lines": "twin"}}, ONE_LINE),
+    ({"supervisor": {"heartbeat": "a.json", "lines": []}}, ONE_LINE),
+    ({"supervisor": {"heartbeat": "a.json", "lines": ["twin", "omniverse2"]}}, ONE_LINE),
+    ({"supervisor": {"lines": ["twin"]}}, FORM),
+    ({"supervisor": {"heartbeat": "/fixture/maintainer.json", "lines": ["twin"]}}, DISTINCT),
+    ({"supervisor": {"heartbeat": "/fixture/maintainer.json", "lines": ["omniverse2"]}}, DISTINCT),
+    ({"supervisor": {"heartbeat": "/fixture/other/../maintainer.json", "lines": ["omniverse2"]}}, DISTINCT),
+])
+def test_v6_reviewer_heartbeat_configuration_is_validated(tmp_path, change, match):
+    """Each case reaches its own rule: the expected message is matched exactly."""
+    config = json.loads((REPO_ROOT / "config/factory/continuous-improvement.json").read_text())
+    config["reviewers"]["maintainer"] = {"heartbeat": "/fixture/maintainer.json", "lines": ["twin"]}
+    if "sources" in change:
+        config["sources"] = change["sources"] if type(change["sources"]) is not dict else {
+            **config["sources"], **change["sources"]}
+    if "supervisor" in change:
+        config["reviewers"]["supervisor"] = change["supervisor"]
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps(config))
+    with pytest.raises(ValueError, match=match):
+        improvement.read_config(path)
+
+
+def test_v6_checked_in_configuration_keeps_one_line_per_reviewer():
+    config = improvement.read_config(REPO_ROOT / "config/factory/continuous-improvement.json")
+    for role in improvement.REVIEWERS:
+        assert improvement.reviewer_heartbeats(config, role) == {"twin": config["reviewers"][role]["heartbeat"]}
+
+
+@pytest.mark.parametrize(("evidence", "decision"), [(["a" * 64], "AGREE"), ([], "DECLINE")])
+def test_v7_maintainer_decides_a_report_proposal(tmp_path, evidence, decision):
+    """The deployed build 16930962 raised KeyError('samples') for this proposal."""
+    store, cfg, _ = setup(tmp_path)
+    report = improvement.ProgressReport(line="twin", order="WO-001", run="RUN-001",
+                                        reported_at="2026-12-18T18:00:00Z", evidence=evidence,
+                                        summary="Current inspection is within its normal operating time.")
+    key = store.record_report(report)
+    store.assess_report(key, "gpt-subagent", "skill", improvement.ReportAssessment(
+        disposition="OPPORTUNITY", rationale="Run a paired replay against the current evidence and measure output."))
+    answer = improvement.ModelProposal(question="Can the same evidence use fewer generated tokens?",
+                                       hypothesis="Restricting exact-field replies may reduce completion tokens.")
+    proposal = store.propose(key, "gpt-subagent", "skill", answer)
+    assert store.review("maintainer", cfg, time.time()) == 0
+    assert reviews_of(store, proposal) == {"maintainer": decision}

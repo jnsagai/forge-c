@@ -39,7 +39,7 @@ Admission also requires a sealed `comparison.json` alongside the review request.
 ## Deploy on another Forge-C host
 
 1. Install the checkout in an approved local Python environment with the project's pinned MCP dependencies.
-2. Copy the example configuration from `config/factory/continuous-improvement.json` into the user configuration directory. Point its source URLs to the host's loopback Plant Floor feeds. Configure both reviewer heartbeat paths and the lines each role is authorized to review.
+2. Copy the example configuration from `config/factory/continuous-improvement.json` into the user configuration directory. Point its source URLs to the host's loopback Plant Floor feeds. Configure each reviewer in one of two forms. The per-line form is `"heartbeats": {line: path}`. The legacy form is `"heartbeat": path` with `"lines": [line]`, and covers exactly one line. Every path must be a heartbeat that genuinely observes that line for that role. Paths must be distinct across both roles and all lines. The services validate this at startup and refuse to start on a config that fails it.
 3. Run `bash scripts/install_continuous_improvement.sh /path/to/venv/bin/python`. The installer preserves an existing user configuration.
 4. Verify all three service heartbeats and connect an approved proposer to the versioned skill and MCP queue. For Omniverse, bind the review adapters to the actual Omniverse role evidence before permitting reviews of that line.
 

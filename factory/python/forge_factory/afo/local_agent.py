@@ -76,9 +76,13 @@ def authorized(order: dict, eff, model: str | None = None) -> bool:
     return authority.decide("recover_workorder", request, afo=eff).allow
 
 
-def authorized_job(order, eff, job):
+def authorized_job(order, eff, job, *, runtime=False):
     """Keep the existing generic authority API; intersect line provenance for line-origin jobs."""
     if not authorized(order, eff, job["model"]):
+        return False
+    if job.get("grouped_source_ref") and not job.get("line_role_authority_ref"):
+        return False
+    if job.get("native_experiment_ref") and (not job.get("grouped_source_ref") or not job.get("line_origin")):
         return False
     if job.get("line_role_authority_ref"):
         from .line_recovery_control import configuration, require_job_binding
@@ -88,10 +92,10 @@ def authorized_job(order, eff, job):
             require_job_binding(job, control)
         except (ValueError, OSError, KeyError, TypeError):
             return False
-    if job and "line_origin" in job:
+    if job and ("line_origin" in job or job.get("grouped_source_ref")):
         from .line_recovery import valid_job
 
-        return valid_job(job)
+        return valid_job(job, runtime=runtime) if job.get("grouped_source_ref") else valid_job(job)
     return True
 
 

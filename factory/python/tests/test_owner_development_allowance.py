@@ -297,11 +297,12 @@ def test_managed_serve_is_a_no_op_only_for_the_served_model(tmp_path, monkeypatc
     monkeypatch.setattr(stack, "_serve_model", lambda *a, **k: pytest.fail("NO_SWAP_ALLOWED"))
     (tmp_path / "run").mkdir()
     (tmp_path / "run/services.json").write_text(json.dumps(dict(processes=dict(llama_server=dict(model=served)))))
+    s = dict(root=tmp_path, profile=dict(id="local-rtx-v1"))  # as stack.settings() returns it
     if ok:
-        assert stack.serve(dict(root=tmp_path), "model-a")["model_swap"] == "NOT_NEEDED"
+        assert stack.serve(s, "model-a")["model_swap"] == "NOT_NEEDED"
     else:
         with pytest.raises(RuntimeError, match="MODEL_SWAP_REFUSED_MANAGED_SERVING"):
-            stack.serve(dict(root=tmp_path), "model-a")
+            stack.serve(s, "model-a")
 
 
 def test_api_bridge_waits_past_a_cold_integrity_check():

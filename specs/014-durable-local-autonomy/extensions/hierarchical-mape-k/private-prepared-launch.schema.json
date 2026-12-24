@@ -1,0 +1,121 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Forge-C private prepared SWE.3 intake",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "purpose", "request", "operations", "native", "fabro", "worker", "expires_epoch_ms"],
+  "properties": {
+    "schema": {"enum": ["forge-c/private-prepared-launch/1", "forge-c/private-prepared-launch/2"]},
+    "purpose": {"const": "SWE3_INTAKE_NO_INFERENCE"},
+    "expires_epoch_ms": {"type": "integer", "minimum": 1},
+    "request": {
+      "type": "object",
+      "required": ["order_id", "input_manifest_ref", "authorization_ref"],
+      "description": "The validator verifies remaining fields against the existing AFO work-order contract with the manifest digest restored.",
+      "not": {"required": ["manifest_sha256"]},
+      "properties": {
+        "order_id": {"type": "string", "pattern": "^afo-[a-f0-9]{16}(?![\\s\\S])"},
+        "input_manifest_ref": {"const": "launch.json"},
+        "authorization_ref": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{1,63}(?![\\s\\S])"}
+      }
+    },
+    "operations": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["epoch", "lock_id"],
+      "properties": {
+        "epoch": {"type": "integer", "minimum": 1},
+        "lock_id": {"$ref": "#/$defs/fileIdentity"}
+      }
+    },
+    "native": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["work_order", "order_sha256", "input_receipt", "profile", "profile_sha256", "factory_revision", "model", "denied_provider_url", "pilot_operations", "files"],
+      "properties": {
+        "work_order": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{1,120}(?![\\s\\S])"},
+        "order_sha256": {"$ref": "#/$defs/sha256"},
+        "input_receipt": {"$ref": "#/$defs/sha256"},
+        "profile": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{1,120}(?![\\s\\S])"},
+        "profile_sha256": {"$ref": "#/$defs/sha256"},
+        "factory_revision": {"type": "string", "pattern": "^(?:[a-f0-9]{40}|[a-f0-9]{64})(?![\\s\\S])"},
+        "model": {"$ref": "#/$defs/nonemptyString"},
+        "denied_provider_url": {"$ref": "#/$defs/loopbackUrl"},
+        "pilot_operations": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 2,
+          "uniqueItems": true,
+          "items": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*(?![\\s\\S])"}
+        },
+        "files": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["order", "graph", "toml", "hook_binding", "workspace_manifest"],
+          "properties": {
+            "order": {"$ref": "#/$defs/sha256"},
+            "graph": {"$ref": "#/$defs/sha256"},
+            "toml": {"$ref": "#/$defs/sha256"},
+            "hook_binding": {"$ref": "#/$defs/sha256"},
+            "workspace_manifest": {"$ref": "#/$defs/sha256"}
+          }
+        }
+      }
+    },
+    "fabro": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["base_url", "version", "pid", "boot_id", "start_ticks", "uid", "network_namespace", "executable", "executable_sha256", "executable_id", "storage", "storage_id", "sqlite_id", "listener_inode"],
+      "properties": {
+        "base_url": {"$ref": "#/$defs/loopbackUrl"},
+        "version": {"$ref": "#/$defs/nonemptyString"},
+        "pid": {"type": "integer", "minimum": 1},
+        "boot_id": {"type": "string", "format": "uuid"},
+        "start_ticks": {"$ref": "#/$defs/positiveDecimal"},
+        "uid": {"type": "integer", "minimum": 0},
+        "network_namespace": {"type": "string", "pattern": "^net:\\[[1-9][0-9]*\\](?![\\s\\S])"},
+        "executable": {"$ref": "#/$defs/absolutePath"},
+        "executable_sha256": {"$ref": "#/$defs/sha256"},
+        "executable_id": {"$ref": "#/$defs/fileIdentity"},
+        "storage": {"$ref": "#/$defs/absolutePath"},
+        "storage_id": {"$ref": "#/$defs/fileIdentity"},
+        "sqlite_id": {"$ref": "#/$defs/fileIdentity"},
+        "listener_inode": {"$ref": "#/$defs/positiveDecimal"}
+      }
+    },
+    "claim_custody": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["journal_directory_id", "journal_id"],
+      "properties": {
+        "journal_directory_id": {"$ref": "#/$defs/fileIdentity"},
+        "journal_id": {"$ref": "#/$defs/fileIdentity"}
+      }
+    },
+    "worker": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["root_name", "cohort_manifest_sha256"],
+      "properties": {
+        "root_name": {"type": "string", "pattern": "^forge-het-managed-[a-f0-9]{32}(?![\\s\\S])"},
+        "cohort_manifest_sha256": {"$ref": "#/$defs/sha256"}
+      }
+    }
+  },
+  "$defs": {
+    "absolutePath": {"type": "string", "pattern": "^/[^\\u0000]+(?![\\s\\S])"},
+    "nonemptyString": {"type": "string", "minLength": 1},
+    "positiveDecimal": {"type": "string", "pattern": "^[1-9][0-9]*(?![\\s\\S])"},
+    "sha256": {"type": "string", "pattern": "^[a-f0-9]{64}(?![\\s\\S])"},
+    "loopbackUrl": {
+      "type": "string",
+      "pattern": "^http://127\\.0\\.0\\.1:(?:[1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])(?![\\s\\S])"
+    },
+    "fileIdentity": {
+      "type": "array",
+      "minItems": 2,
+      "prefixItems": [{"type": "integer", "minimum": 0}, {"type": "integer", "minimum": 1}],
+      "items": false
+    }
+  }
+}

@@ -153,6 +153,9 @@ def test_native_author_yields_at_the_batch_deadline_and_retains_its_retry_budget
     )
     assert visits[1]["result"] == "WAITING_FOR_GATEWAY"
     assert not any(len(path.stem) == 64 for path in (runner.run / "tasks" / "contract").glob("*.json"))
+    # C2a.3b: ordinary notes carry none of the experimental identity fields.
+    assert not any(field in visit for visit in visits
+                   for field in ("native_job_id", "protected_visit", "native_registration_sha256", "receipt_sha256"))
     if progress:
         assert calls[3]["previous"] == calls[4]["previous"] == {"variant": "improved"}
         assert calls[3]["keep_fixed"] == calls[4]["keep_fixed"] == {"findings": ["FIELD_A:correct A"]}
@@ -435,3 +438,76 @@ def test_staged_order_checkpoints_each_units_work_and_publishes_separate_cells(t
     tasks.save(seal, tampered)
     with pytest.raises(ValueError, match="SWE3_UNIT_CHECKPOINT_CHANGED"):
         phase.staged_design(root, order, bundle, profile, runner)
+
+
+@pytest.mark.parametrize("progress", [False, True])
+def test_experimental_native_author_numbers_notes_order_locally_and_keeps_its_retry_budget(
+        tmp_path, monkeypatch, progress):
+    """C2a.3b: protected ordinal 1 on every call; notes stay order-local, immutable and resumable."""
+    from forge_factory.afo import native_experiment_adapter, native_experiment_visit
+    from forge_factory.afo.durable import digest
+
+    runner = object.__new__(tasks.TaskRunner)
+    runner.ws, runner.run, runner.previous = tmp_path, tmp_path / "detail", None
+    runner.roles, runner.intake = {"author": "local"}, {}
+    runner.context, runner.gateway = 4096, "http://127.0.0.1"
+    runner._native_entry = lambda: {}
+    monkeypatch.setattr(tasks.structured, "skill", lambda _: {"sha256": "skill"})
+    monkeypatch.setattr(tasks.structured, "packet", lambda **kw: {
+        **kw, "input_hash": tasks.identity(kw), "accounting": {"estimated_prompt_tokens": 2},
+    })
+    monkeypatch.setattr(tasks.structured, "semantic_key", lambda packet: packet["input_hash"])
+    monkeypatch.setattr(tasks.time, "sleep", lambda seconds: None)
+    sent, saved = [], []
+
+    def fake(ws, key, packet, request_id, **kw):
+        sent.append({"job_id": "job-fixture", "visit": 1, "request_id": request_id, "task_key": key})
+        return {"scope": sent[-1], "root": str(tmp_path)}
+
+    monkeypatch.setattr(native_experiment_adapter, "prepare_sender", fake)
+    save = tasks.save
+
+    def recording(path, value):
+        saved.append(str(path))
+        return save(path, value)
+
+    monkeypatch.setattr(tasks, "save", recording)
+    first_issues = ["FIELD_A:correct A", "FIELD_B:correct B"]
+    improved_issues = ["FIELD_B:correct B"]
+    outcomes = ["first", None, "improved", "first", "improved", "improved"] if progress else [
+        "first", None, "first", "first",
+    ]
+    calls = []
+
+    def answer(packet, **kwargs):
+        assert kwargs["native_visit"]["scope"] is sent[-1]
+        selected = outcomes[len(calls)]
+        calls.append(packet)
+        if selected is None:
+            return {"errors": ["CALL_REFUSED:admission_wait_timeout"]}
+        return {"errors": [], "doc": {"variant": selected}}
+
+    monkeypatch.setattr(tasks.structured, "call", answer)
+    for index in range(len(outcomes)):
+        expected = tasks.ContinueStage if index < len(outcomes) - 1 else ValueError
+        with tasks.native_batch(0), pytest.raises(expected):
+            runner.perform("author", "contract", "Repair the contract.", [], tasks.obj(variant=tasks.TEXT),
+                           lambda row: improved_issues if row["variant"] == "improved" else first_issues, reserve=32)
+        assert len(calls) == index + 1
+    directory = runner.run / "tasks" / "contract"
+    key = sent[0]["task_key"]
+    paths = [directory / f"{key}.visit-{n}.json" for n in range(1, len(outcomes) + 1)]
+    assert sorted(directory.glob("*.visit-*.json")) == sorted(paths)
+    visits = [tasks.read(path) for path in paths]
+    assert [visit["native_retry"]["remaining"] for visit in visits[:-1]] == (
+        [2, 2, 3, 2, 1] if progress else [2, 2, 1]
+    )
+    for number, (visit, scope) in enumerate(zip(visits, sent), 1):
+        assert visit["attempt"] == number and visit["protected_visit"] == 1
+        assert visit.get("native_retry", {"attempt": number})["attempt"] == number
+        assert visit["request_id"] == scope["request_id"] and visit["native_job_id"] == "job-fixture"
+        assert visit["native_registration_sha256"] == digest({"schema": native_experiment_visit.VISIT, "scope": scope})
+    assert visits[1]["result"] == "WAITING_FOR_GATEWAY"
+    assert not any(".visit-" in path for path in saved)
+    # Only a VALID experimental note binds a receipt; REVISE and WAITING notes never do.
+    assert all(visit["result"] != "VALID" and "receipt_sha256" not in visit for visit in visits)

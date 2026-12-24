@@ -136,8 +136,7 @@ def bind(store, order_id: str, attempt_id: str, *, workspace: Path, campaign_pat
     """Read-only source provenance, never an admission or qualification receipt."""
     data = bind_order(store, order_id, attempt_id, campaign_path=campaign_path, policy_path=policy_path,
                       auth_base=auth_base, allowed_signers=allowed_signers, now=now)
-    row, spec, camp, lin, grant = (data[k] for k in ("row", "spec", "campaign", "lineage", "grant"))
-    digest = data["order_digest"]
+    row, spec, lin = (data[k] for k in ("row", "spec", "lineage"))
     wo = row["request_id"]
     root = state_dir().resolve()
     expected = root / "workorders" / wo / "workspace"
@@ -168,19 +167,23 @@ def bind(store, order_id: str, attempt_id: str, *, workspace: Path, campaign_pat
              "SOURCE_LOCAL_PROFILE_BINDING_CHANGED")
     model_profile = _read(ws / ".forge-run/model-profile.json", "SOURCE_MODEL_PROFILE_INVALID")
     _require(model_profile.get("default") == lin.run_model, "SOURCE_MODEL_PROFILE_MISMATCH")
+    return _context_record(data, order_id, attempt_id, ws, revision, profile["_sha256"])
+
+
+def _context_record(data, order_id, attempt_id, workspace, revision, profile_sha256):
+    row, spec, camp, lin, grant = (data[key] for key in ("row", "spec", "campaign", "lineage", "grant"))
     return {"schema": "forge-c/line-recovery-context/1", "status": "BOUND_CONTEXT_ONLY_NO_DISPATCH",
             "dispatch_authorized": False, "role_qualification": "NOT_EVALUATED", "order_id": order_id,
-            "attempt_id": attempt_id, "work_order": wo, "source_workspace": str(ws), "source_revision": revision,
-            "order_digest": digest, "campaign_sha256": camp.sha256, "campaign_commit": camp.commit,
-            "lineage_sha256": lin.sha256, "profile_sha256": profile["_sha256"], "profile": lin.profile,
+            "attempt_id": attempt_id, "work_order": row["request_id"], "source_workspace": str(workspace), "source_revision": revision,
+            "order_digest": data["order_digest"], "campaign_sha256": camp.sha256, "campaign_commit": camp.commit,
+            "lineage_sha256": lin.sha256, "profile_sha256": profile_sha256, "profile": lin.profile,
             "model": lin.run_model, "phase": spec.get("phase"), "authorization": grant.view()}
 
 
 ORIGIN_KEYS = {"campaign_path", "policy_path", "auth_base", "allowed_signers"}
 
 
-def context(store, order_id, attempt_id, workspace, origin):
-    """Controller configuration only; never read origin overrides from model output or a case."""
+def _origin_paths(store, origin):
     _require(isinstance(origin, dict) and "campaign_path" in origin and set(origin) <= ORIGIN_KEYS,
              "LINE_ORIGIN_CONFIGURATION_INVALID")
     _require(store.path.resolve() == (state_dir() / "supervisor/line-queue.sqlite3").resolve(),
@@ -189,18 +192,70 @@ def context(store, order_id, attempt_id, workspace, origin):
     for key, value in origin.items():
         _require(isinstance(value, str) and Path(value).is_absolute(), "LINE_ORIGIN_PATH_INVALID")
         paths[key] = Path(value)
-    return bind(store, order_id, attempt_id, workspace=workspace, **paths)
+    return paths
 
 
-def valid_job(job, store=None):
+def context(store, order_id, attempt_id, workspace, origin):
+    """Controller configuration only; ordinary source cannot infer grouped authority."""
+    return bind(store, order_id, attempt_id, workspace=workspace, **_origin_paths(store, origin))
+
+
+def grouped_context(store, job, control, *, cfg=None, runtime=False, native_environment=False):
+    """The signed, registered product's original Author context, separate from a request role overlay."""
+    from .grouped_native_source import verify
+    from .line_launcher import LineConfig
+    from .line_recovery_control import require_job_binding
+
+    _require(job.get("grouped_source_ref") is not None and job.get("job_id", "").startswith("afo-product-"),
+             "SOURCE_GROUPED_PRODUCT_REQUIRED")
+    data = bind_order(store, job["order_id"], job["attempt_id"], **_origin_paths(store, job["line_origin"]))
+    spec = data["spec"]
+    _require(spec.get("durable_control") == job.get("line_role_authority_ref") and job["model"] == spec["run_model"],
+             "SOURCE_GROUPED_PRODUCT_AUTHORITY_CHANGED")
+    require_job_binding(job, control, store=store)
+    cfg = cfg or LineConfig.from_env()
+    experiment = {}
+    if job.get("native_experiment_ref") is not None:
+        from . import native_experiment_manifest as native
+        from .policy import load
+
+        document = native.load(job["native_experiment_ref"], cfg.stack_root)
+        selection, source = native.select_source(document, spec, control, load(), cfg.stack_root,
+                                                 cfg=cfg, runtime=runtime, native_environment=native_environment)
+        experiment = {"native_experiment_ref": job["native_experiment_ref"], "native_experiment_arm": selection}
+    else:
+        source = verify(cfg, spec, control, runtime=runtime, native_environment=native_environment)
+    _require(job["workspace"] == job["source_workspace"] == source["workspace"], "SOURCE_GROUPED_WORKSPACE_CHANGED")
+    record = _context_record(data, job["order_id"], job["attempt_id"], source["workspace"], source["factory_revision"], source["profile_sha256"])
+    return {**record, "grouped_source_ref": job["grouped_source_ref"], **experiment}, source
+
+
+def valid_job(job, store=None, *, runtime=False):
     """Reverify a line-origin job before every dispatch/poll, including after process restart."""
+    if job.get("native_experiment_ref") and (not job.get("grouped_source_ref") or not job.get("native_fabro_instance_ref")):
+        return False
     if "line_origin" not in job:
-        return True
+        return not job.get("grouped_source_ref")
     from ..common import canonical_json, sha256_bytes
     from .queue import QueueError, ReadSnapshot
 
     def verify(reader):
-        current = context(reader, job["order_id"], job["attempt_id"], Path(job["source_workspace"]), job["line_origin"])
+        if job.get("grouped_source_ref"):
+            from .line_recovery_product import registered
+            from .line_recovery_control import configuration
+            from .local_agent import request_for
+            from .policy import load
+
+            original = registered(reader, job["job_id"])
+            fields = ("job_id", "nonce", "order_id", "attempt_id", "mission_id", "operations_epoch", "line_role_authority_ref",
+                      "line_origin", "source_workspace", "workspace", "profile", "profile_sha256", "policy_sha256",
+                      "factory_revision", "line_context_sha256", "line_product_context", "grouped_source_ref", "native_experiment_ref", "native_fabro_instance_ref")
+            _require(all(original.get(key) == job.get(key) for key in fields), "SOURCE_GROUPED_REQUEST_JOB_CHANGED")
+            row = reader.order(original["order_id"])
+            control = configuration(original["line_role_authority_ref"], load(), request=request_for(row))
+            current, _ = grouped_context(reader, original, control, runtime=runtime)
+        else:
+            current = context(reader, job["order_id"], job["attempt_id"], Path(job["source_workspace"]), job["line_origin"])
         return sha256_bytes(canonical_json(current)) == job.get("line_context_sha256")
 
     try:

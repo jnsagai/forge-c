@@ -80,6 +80,9 @@ def test_durable_binding_role_is_applied_before_reservation_and_measurement(tmp_
         received.append((binding, body, measure_request(body)))
         raise Refused("PROBE_ONLY_NO_NATIVE_EFFECT")
 
+    # The gateway checks the stored binding before reservation (private-product-reservation.md item 6).
+    checked = []
+    monkeypatch.setattr(request_admission, "require_binding_access", lambda _store, binding: checked.append(binding))
     monkeypatch.setattr(request_admission, "reserve", reserve)
 
     def upstream(request):
@@ -93,6 +96,7 @@ def test_durable_binding_role_is_applied_before_reservation_and_measurement(tmp_
                                             "role": "swe1-inspector"}})
     assert result.status_code == 429 and len(received) == 1
     binding, actual, measured = received[0]
+    assert checked == [binding]
     assert binding["role"] == "swe1-inspector" and actual["reasoning_effort"] == "xhigh"
     assert actual["max_tokens"] == 34816 and "forge_execution" not in actual
     assert measured["sha256"] == measure_request(actual)["sha256"]

@@ -13,6 +13,7 @@ import json
 import math
 import sys
 import time
+from pathlib import Path
 
 from ..common import state_dir, utc_now
 from .conductor import heartbeat_path
@@ -56,13 +57,28 @@ def alert(result: dict, dedup_s: float, now: float | None = None) -> bool:
 
 
 def main(argv: list[str] | None = None) -> int:
-    from .host import preflight
-    from .operations import Intent, configured, recover, recover_profile
-
     ap = argparse.ArgumentParser(prog="forge_factory.afo.watchdog")
     ap.add_argument("--max-age", type=float, default=300)
     ap.add_argument("--dedup", type=float, default=900)
+    ap.add_argument("--reconcile-private-stop", action="store_true")
+    ap.add_argument("--private-prepared-root", type=Path)
+    ap.add_argument("--private-envelope", type=Path)
+    ap.add_argument("--private-worker-grant")
     a = ap.parse_args(argv)
+    private = (a.private_prepared_root, a.private_envelope, a.private_worker_grant)
+    if a.reconcile_private_stop or any(value is not None for value in private):
+        if not a.reconcile_private_stop or not all(private):
+            ap.error("Private STOP reconciliation requires the root, envelope and worker grant")
+        from ..common import REPO_ROOT
+        from .private_stop import exit_code, reconcile_envelope
+
+        result = reconcile_envelope(a.private_prepared_root, REPO_ROOT, a.private_envelope, a.private_worker_grant)
+        print(json.dumps(result, sort_keys=True))
+        return exit_code(result)
+
+    from .host import preflight
+    from .operations import Intent, configured, recover, recover_profile
+
     r = check(a.max_age)
     if not r["ok"]:
         if configured() and not preflight()["ok"]:

@@ -1,0 +1,12 @@
+{
+ "files_checked": 5,
+ "hits": [],
+ "patterns": [
+  "ipv4",
+  "/home paths",
+  "email addresses",
+  "key/token markers",
+  "host and account names"
+ ],
+ "result": "PASS"
+}

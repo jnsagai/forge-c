@@ -81,6 +81,8 @@ def _descendant(pid, ancestor, start):
 def _with_cleanup_records(effect_guard, store, job, execution, root):
     effect_guard.startup_binding = {k: job[k] for k in ("job_id", "nonce", "mission_id", "operations_epoch")}
     effect_guard.startup_binding["lease_epoch"] = execution["lease_epoch"]
+    if job.get("native_experiment_ref") is not None:
+        effect_guard.native_experiment_ref = job["native_experiment_ref"]
 
     def failure_record(instance):
         return {"schema": "forge-c/line-startup-cleanup-unknown/1", "binding": effect_guard.startup_binding,
@@ -108,6 +110,8 @@ def _scope(s):
             or cfg.stack_root.resolve() != root
             or Path(os.environ.get("FORGE_STATE_DIR", "/")).resolve() != root / "state"):
         raise Refused("LINE_STACK_SCOPE_MISMATCH")
+    if s["profile"].get("id") == "cpu" and not cfg.gpu_lock.resolve().is_relative_to(root):
+        raise Refused("LINE_CPU_PRIVATE_RESOURCE_LOCK_REQUIRED")
     return cfg, root
 
 
@@ -162,6 +166,10 @@ def _bound_agent(s, value):
         if fresh != job or not authorize(fresh, store):
             raise Refused("LINE_STACK_EFFECT_AUTHORITY_EXPIRED_OR_CHANGED")
 
+    if job["profile"] == "cpu":
+        from . import line_recovery_control as C
+
+        effect_guard.cpu_runtime_ref = C.read(job["line_role_authority_ref"])["cpu_runtime_ref"]
     return cfg, store, job, execution, Intent(intent_path), _with_cleanup_records(effect_guard, store, job,
                                                                                    execution, root)
 
@@ -229,6 +237,8 @@ def _bound(s):
                 or not time.time() < job["deadline_epoch"] or not authorized(row, current_policy, job["model"])):
             raise Refused("LINE_STACK_EFFECT_AUTHORITY_EXPIRED_OR_CHANGED")
 
+    if job["profile"] == "cpu":
+        effect_guard.cpu_runtime_ref = control["cpu_runtime_ref"]
     return cfg, store, job, execution, intent, _with_cleanup_records(effect_guard, store, job, execution, root)
 
 

@@ -3917,3 +3917,19 @@ reproducers:
     classification.
   remedy: Recognize the bounded handler-only action and oracle under exact delivered build, macro and operation evidence;
     retain direct and mixed supported obligations.
+- id: RPR-EXP001-CPU-PROFILE-IDENTITY
+  script: rpr_exp001_cpu_profile_identity.py
+  sha256: b5cf88e8e06680d754c94361dcc5faf046e509cd0649d65a14092832e6b8dc8e
+  symptom_signature: REPLAY_CPU_PROFILE_IDENTITY_MISMATCH
+  observed_in: Private EXP-001 M0 host admission, 2026-12-21
+  baseline_revision: e06a22b854e576474b7bbd3196c90ce4a19295c6
+  fix_revision: 7d2b5f967af16d7425bd79b858d9f8b07ececab0
+  error_codes:
+  - SERVING_INSTANCE_REFERENCE_INVALID
+  operations:
+  - afo.exp001_replay_launcher.main
+  - lrtx.profile.load
+  root_cause: The replay launcher used the digest of the raw profile YAML, omitting
+    the reference and resolved effective managed profile.
+  remedy: Reuse the native effective profile identity throughout CPU replay admission
+    and result verification.

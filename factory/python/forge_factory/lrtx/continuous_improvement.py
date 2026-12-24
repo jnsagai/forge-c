@@ -27,6 +27,7 @@ ROLE = "continuous-improvement"
 TOOLS = ("list_improvement_briefs", "get_improvement_brief", "submit_improvement_proposal", "submit_report_assessment")
 REVIEWERS = ("supervisor", "maintainer")
 REPORT_RULE = "ten-minute-report"
+REVIEWS_PER_PASS = 20
 FRESH_S = 150
 MAX_FEED = 4 * 1024 * 1024
 MAX_BRIEF = 2048
@@ -147,12 +148,43 @@ def request_json(url: str, *, timeout: int = 12) -> dict:
         return decode_json(response.read(MAX_FEED + 1))
 
 
+def reviewer_heartbeats(config: dict, role: str) -> dict[str, str]:
+    """The validated heartbeat path of each line this reviewer genuinely observes."""
+    reviewer, sources = config["reviewers"][role], config.get("sources")
+    if type(sources) is not dict or type(reviewer) is not dict:
+        raise ValueError("Invalid reviewer configuration")
+    if set(reviewer) == {"heartbeats"}:
+        if type(reviewer["heartbeats"]) is not dict or not reviewer["heartbeats"]:
+            raise ValueError("Invalid reviewer heartbeats")
+        mapping = dict(reviewer["heartbeats"])
+    elif set(reviewer) == {"heartbeat", "lines"}:
+        lines = reviewer["lines"]
+        if type(lines) is not list or len(lines) != 1 or type(lines[0]) is not str:
+            raise ValueError("A legacy reviewer heartbeat observes exactly one line")
+        mapping = {lines[0]: reviewer["heartbeat"]}
+    else:
+        raise ValueError("Invalid reviewer heartbeat")
+    for line, path in mapping.items():
+        if identifier(line) != line or line not in sources or type(path) is not str or not path:
+            raise ValueError("Invalid reviewer heartbeat line or path")
+    return mapping
+
+
+def validate_reviewers(config: dict) -> None:
+    """Every heartbeat file backs exactly one role on exactly one line."""
+    paths = [str(Path(path).expanduser().resolve(strict=False))
+             for role in REVIEWERS for path in reviewer_heartbeats(config, role).values()]
+    if len(set(paths)) != len(paths):
+        raise ValueError("Reviewer heartbeat paths must be distinct across roles and lines")
+
+
 def read_config(path: Path) -> dict:
     config = read_json(path)
     if (config.get("schema") != "forge-c/continuous-improvement/1" or config.get("mcp_tools") != list(TOOLS)
             or type(config.get("poll_seconds")) is not int or not 5 <= config["poll_seconds"] <= 120
             or set(config.get("reviewers", {})) != set(REVIEWERS)):
         raise ValueError("Invalid continuous improvement configuration or MCP allowlist")
+    validate_reviewers(config)
     return config
 
 
@@ -196,6 +228,40 @@ def matching_rule(facts: dict) -> str | None:
     if facts["state"] == "RUNNING" and facts["cell"] and facts["progress"]:
         return "unchanged-running-progress"
     return None
+
+
+CONSENSUS_SCHEMA = "forge-c/native-experiment-consensus/1"
+CONSENSUS_ROW_LIMIT = 65536
+
+
+def validate_qualification_consensus(value, proposal_id, evidence_id):
+    """Verify the original isolated proposal and its two append-only AGREE receipts."""
+    if (type(value) is not dict or set(value) != {"schema", "proposal_sha256", "evidence_sha256",
+            "brief", "proposal", "reviews", "approval"} or value["schema"] != CONSENSUS_SCHEMA
+            or value["proposal_sha256"] != proposal_id or value["evidence_sha256"] != evidence_id
+            or type(proposal_id) is not str or type(evidence_id) is not str
+            or not SHA256.fullmatch(proposal_id) or not SHA256.fullmatch(evidence_id)):
+        raise ValueError("Invalid qualification consensus identity")
+    brief, proposal, reviews, approval = (value[key] for key in ("brief", "proposal", "reviews", "approval"))
+    if (any(type(record) is not dict for record in (brief, proposal, reviews, approval))
+            or any(len(canonical_json(record)) > CONSENSUS_ROW_LIMIT for record in (brief, proposal, approval))
+            or digest(brief) != evidence_id or digest(proposal) != proposal_id
+            or proposal.get("evidence") != evidence_id
+            or brief.get("review_scope") != "ISOLATED_QUALIFICATION"
+            or proposal.get("scope") != brief["review_scope"] or set(reviews) != set(REVIEWERS)):
+        raise ValueError("Changed qualification proposal or evidence")
+    pins = {}
+    for role, review in reviews.items():
+        if (type(review) is not dict or len(canonical_json(review)) > CONSENSUS_ROW_LIMIT or set(review) != {"proposal", "evidence", "role", "decision", "reason",
+                "reviewer_state", "reviewer_heartbeat", "at", "sha256"} or review["proposal"] != proposal_id
+                or review["evidence"] != evidence_id or review["role"] != role or review["decision"] != "AGREE"
+                or review["sha256"] != digest({key: item for key, item in review.items() if key != "sha256"})):
+            raise ValueError("Changed qualification review")
+        pins[role] = review["sha256"]
+    if (set(approval) != {"proposal", "status", "reviews", "at"} or approval["proposal"] != proposal_id
+            or approval["status"] != "APPROVED_FOR_QUALIFICATION" or approval["reviews"] != pins):
+        raise ValueError("Changed qualification approval")
+    return value
 
 
 class Store:
@@ -304,6 +370,46 @@ class Store:
                            (key, canonical_json(measurements).decode()))
         return key
 
+    def qualification_consensus(self, proposal_id: str, evidence_id: str) -> dict:
+        """Export the exact original reviews from one read-only SQLite snapshot."""
+        from ..afo.durable import strict_json
+
+        if not SHA256.fullmatch(proposal_id) or not SHA256.fullmatch(evidence_id):
+            raise ValueError("Invalid qualification consensus identifier")
+
+        def body(row):
+            if row is None or type(row["body"]) is not str:
+                raise ValueError("Missing or oversized qualification evidence")
+            result = strict_json(row["body"], CONSENSUS_ROW_LIMIT)
+            if type(result) is not dict or canonical_json(result).decode("utf-8") != row["body"]:
+                raise ValueError("Noncanonical qualification evidence")
+            return result
+
+        projection = "CASE WHEN length(CAST(body AS BLOB))<=? THEN body END AS body"
+        with self.connect() as db:
+            db.execute("BEGIN")
+            brief = db.execute(f"SELECT id,identity,{projection} FROM briefs WHERE id=?",
+                               (CONSENSUS_ROW_LIMIT, evidence_id)).fetchone()
+            proposal = db.execute(f"SELECT id,identity,{projection} FROM proposals WHERE id=?",
+                                  (CONSENSUS_ROW_LIMIT, proposal_id)).fetchone()
+            review_rows = db.execute(f"SELECT role,decision,{projection} FROM reviews WHERE proposal=? LIMIT 3",
+                                     (CONSENSUS_ROW_LIMIT, proposal_id)).fetchall()
+            approval = db.execute(f"SELECT proposal,{projection} FROM approved WHERE proposal=?",
+                                  (CONSENSUS_ROW_LIMIT, proposal_id)).fetchone()
+            brief_value, proposal_value = body(brief), body(proposal)
+            if (brief["identity"] != proposal["identity"] or brief_value.get("identity") != brief["identity"]
+                    or len(review_rows) != len(REVIEWERS)):
+                raise ValueError("Changed qualification relational binding")
+            reviews = {}
+            for row in review_rows:
+                review = body(row)
+                if review.get("role") != row["role"] or review.get("decision") != row["decision"]:
+                    raise ValueError("Changed qualification relational review")
+                reviews[row["role"]] = review
+            value = {"schema": CONSENSUS_SCHEMA, "proposal_sha256": proposal_id, "evidence_sha256": evidence_id,
+                     "brief": brief_value, "proposal": proposal_value, "reviews": reviews, "approval": body(approval)}
+        return validate_qualification_consensus(value, proposal_id, evidence_id)
+
     def report_efficiency(self, key: str, brief: dict) -> dict | None:
         if "efficiency_sha256" not in brief:
             return None
@@ -385,24 +491,41 @@ class Store:
             return db.execute("SELECT id FROM proposals WHERE identity=?", (brief["identity"],)).fetchone()["id"]
 
     def review(self, role: str, config: dict, now: float) -> int:
+        """Review the unreviewed proposals of each line whose own reviewer heartbeat is usable, oldest first.
+
+        One pass writes at most REVIEWS_PER_PASS receipts. Proposals of other lines and deferred proposals do not count
+        toward that limit, so neither can block a newer proposal. Returns the number of proposals on the reviewed
+        lines that still have no receipt from this role."""
         if role not in REVIEWERS:
             raise ValueError("Unrecognized reviewer")
-        reviewer = config["reviewers"][role]
-        heartbeat = read_json(Path(reviewer["heartbeat"]).expanduser())
-        if not fresh(heartbeat.get("updated_at"), now) or not identifier(heartbeat.get("status")):
+        heartbeats = {}
+        for line, path in reviewer_heartbeats(config, role).items():
+            try:
+                heartbeat = read_json(Path(path).expanduser())
+            except (OSError, ValueError):
+                continue
+            if fresh(heartbeat.get("updated_at"), now) and identifier(heartbeat.get("status")):
+                heartbeats[line] = heartbeat
+        if not heartbeats:
             raise ObservationUnavailable("REVIEWER_HEARTBEAT_STALE")
+        waiting = written = 0
         with self.connect(write=True) as db:
             pending = db.execute("""SELECT id, body FROM proposals p WHERE NOT EXISTS
-                (SELECT 1 FROM reviews r WHERE r.proposal=p.id AND r.role=?) ORDER BY rowid LIMIT 20""", (role,)).fetchall()
+                (SELECT 1 FROM reviews r WHERE r.proposal=p.id AND r.role=?) ORDER BY rowid""", (role,)).fetchall()
             for row in pending:
                 proposal = json.loads(row["body"])
                 if digest(proposal) != row["id"]:
                     raise ValueError("Sealed proposal changed")
-                if proposal["line"] not in reviewer["lines"]:
+                heartbeat = heartbeats.get(proposal["line"])
+                if heartbeat is None:
+                    continue
+                if written == REVIEWS_PER_PASS:
+                    waiting += 1
                     continue
                 evidence = self.brief(proposal["evidence"])
                 decision, reason = review_proposal(role, proposal, evidence, heartbeat)
                 if decision is None:
+                    waiting += 1
                     continue
                 receipt = {"proposal": row["id"], "evidence": proposal["evidence"], "role": role, "decision": decision,
                            "reason": reason, "reviewer_state": str(heartbeat["status"]),
@@ -411,7 +534,8 @@ class Store:
                 db.execute("INSERT OR IGNORE INTO reviews VALUES (?,?,?,?)",
                            (row["id"], role, decision, canonical_json(receipt).decode()))
                 self._resolve(db, row["id"])
-        return len(pending)
+                written += 1
+        return waiting
 
     @staticmethod
     def _resolve(db: sqlite3.Connection, proposal: str) -> None:

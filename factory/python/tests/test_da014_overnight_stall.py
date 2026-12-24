@@ -90,6 +90,7 @@ def product_setup(admitted, monkeypatch):
     ledger.register("product", "qualification", limits, "fixture", authorize=lambda *a: True)
     ledger.link("product", oid)
     eff = SimpleNamespace(
+        mode="PILOT",
         sha256="p",
         get=lambda k, default=None: {"budgets.max_model_tokens_per_order": 32000, "budgets.max_order_wall_seconds": 3600}.get(
             k, default

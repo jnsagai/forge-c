@@ -26,7 +26,7 @@ def control(tmp_path, monkeypatch):
            "role_capabilities": {}, "product_role_trial": None}
     monkeypatch.setattr(authz, "AUTH_DIR", tmp_path)
     allowed = SimpleNamespace(allow=True, code="AUTH_OK")
-    monkeypatch.setattr(authz, "find", lambda *args, **kwargs: allowed)
+    monkeypatch.setattr(authz, "verify", lambda *args, **kwargs: allowed)
     monkeypatch.setattr(C, "revision", lambda: {"commit": "a" * 40, "dirty": False})
     monkeypatch.setattr(C, "profile_identity", lambda _: "c" * 64)
 
@@ -34,7 +34,7 @@ def control(tmp_path, monkeypatch):
         sha = digest(value)
         p = tmp_path / (sha + ".json")
         immutable_json(p, value)
-        grant = {"signed_runbook_ref": "line-recovery-014:" + sha,
+        grant = {"authorization_id": "fixture-control", "signed_runbook_ref": "line-recovery-014:" + sha,
                  "expires_utc": "2099-01-01T00:00:00+00:00"}
         (tmp_path / "fixture-control.json").write_text(json.dumps(grant))
         return {"path": str(p), "sha256": sha}

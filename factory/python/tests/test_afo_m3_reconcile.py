@@ -60,6 +60,18 @@ def test_clean_launch_persists_intent_then_receipt(admitted):
     assert s.commands()[0]["state"] == "ACKED" and dispatch.dispatch_pending(s, f.launcher(), decide=ALLOW) == []
 
 
+def test_reconcile_empty_ordinary_queue_still_observes_native_inventory(tmp_path):
+    store = Store(tmp_path / "ordinary.sqlite3")
+    calls = []
+
+    def view():
+        calls.append("view")
+        return []
+
+    assert dispatch.reconcile_running(store, view) == []
+    assert calls == ["view"]
+
+
 def test_controller_adapter_keeps_existing_outbox_nonce_and_explicit_phase_name(admitted):
     s, oid, aid, _ = admitted
     f = FakeFabro()

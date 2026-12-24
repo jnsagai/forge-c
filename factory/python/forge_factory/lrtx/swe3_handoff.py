@@ -54,7 +54,7 @@ def review_profile() -> dict:
             "aspice_base_practices": aspice, "asil_b_design_practices": asil_b, "uspec_quality": uspec_quality}
 
 
-def _inspection_matches(run: Path, baseline: str, summary: dict, reviews: dict) -> bool:
+def _inspection_matches(run: Path, baseline: str, summary: dict, reviews: dict, *, read_bytes=None) -> bool:
     """Bind the producer's sealed summary to the archived inspection and its scoped verdicts."""
     if "baseline" in summary:
         return summary["baseline"] == baseline  # Previously supported self-contained summary.
@@ -63,22 +63,25 @@ def _inspection_matches(run: Path, baseline: str, summary: dict, reviews: dict) 
         if path.is_symlink() or not path.is_file():
             continue
         try:
-            if swe2.identity(swe2.read(path)) == expected:
+            if swe2.identity(json.loads(swe2.archive_bytes(path, read_bytes=read_bytes))) == expected:
                 return True
         except (OSError, ValueError):
             continue  # Another cycle may hold the exact sealed inspection.
     return False
 
 
-def accepted_architecture(run: Path) -> dict:
+def accepted_architecture(run: Path, *, read_bytes=None) -> dict:
     """Verify the upstream receipt and frozen inspection before exposing architecture evidence."""
     run = Path(run)
     final = run / swe2.FINAL
-    if not final.is_file():
+    if read_bytes is None and not final.is_file():
         raise ValueError("SWE3_NEEDS_SEALED_SWE2_ACCEPTANCE")
     if final.is_symlink():
         raise ValueError("SWE3_SWE2_RECEIPT_CHANGED")
-    order, receipt = swe2.order(run), swe2.read(final)
+    raw = swe2.archive_bytes(final, read_bytes=read_bytes, optional=True)
+    if raw is None:
+        raise ValueError("SWE3_NEEDS_SEALED_SWE2_ACCEPTANCE")
+    order, receipt = swe2.order(run, read_bytes=read_bytes), json.loads(raw)
     if receipt.get("package_status") != "REVIEW_CANDIDATE" or receipt.get("phase_outcome") not in {
         "PASS", process_acceptance.WITH_FINDINGS,
     }:
@@ -87,16 +90,16 @@ def accepted_architecture(run: Path) -> dict:
     policy = order["policy"]
     if (swe2.identity(body) != receipt.get("receipt_sha256") or receipt.get("work_order") != order["work_order"]
             or receipt.get("policy_sha256") != policy["sha256"] or receipt.get("source") != order["source"]
-            or receipt.get("settings") != swe2.settings(run, policy)):
+            or receipt.get("settings") != swe2.settings(run, policy, read_bytes=read_bytes)):
         raise ValueError("SWE3_SWE2_RECEIPT_CHANGED")
 
     inspection = receipt["inspection"]
     baseline = receipt["baseline"]
-    checkpoint = swe2.read(run / "review-checkpoint.json")
+    checkpoint = json.loads(swe2.archive_bytes(run / "review-checkpoint.json", read_bytes=read_bytes))
     if (baseline != checkpoint["baseline"] or swe2.identity(inspection) != receipt["inspection_sha256"]
-            or not _inspection_matches(run, baseline, inspection, checkpoint["reviews"])):
+            or not _inspection_matches(run, baseline, inspection, checkpoint["reviews"], read_bytes=read_bytes)):
         raise ValueError("SWE3_SWE2_INSPECTION_CHANGED")
-    design, _ = swe2.restore_checkpoint(run, order["inputs"], checkpoint["checklist"], policy)
+    design, _ = swe2.restore_checkpoint(run, order["inputs"], checkpoint["checklist"], policy, read_bytes=read_bytes)
     scopes, reviews = policy["checks"], checkpoint["reviews"]
     if set(scopes) != set(reviews) or any(
         reviews[scope]["verified_baseline"] != baseline
@@ -111,7 +114,10 @@ def accepted_architecture(run: Path) -> dict:
               for check in set(scopes[scope]) - retained_checks(review)}
     reported = {(row["scope"], row["id"]) for row in evidence["findings"]}
     carried = {(row["scope"], row["id"]) for row in receipt["open_findings"]}
-    absent = [name for name in policy["required_artifacts"] if not (run / "baselines" / baseline / name).is_file()]
+    required = [run / "baselines" / baseline / name for name in policy["required_artifacts"]]
+    absent = any(not path.is_file() for path in required) if read_bytes is None else any(
+        read_bytes(path, optional=True) is None for path in required
+    )
     if (absent or evidence["total"] != sum(map(len, scopes.values()))
             or evidence["passed"] != evidence["total"] - len(failed) or reported != failed or carried != failed
             or any(check not in policy["deferrable_checks"] for _, check in failed)

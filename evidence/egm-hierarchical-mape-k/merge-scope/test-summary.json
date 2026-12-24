@@ -1,0 +1,147 @@
+{
+ "schema": "forge-c/merge-scope-test-summary/1",
+ "commit_tested": "c5ee512a1b105a3c424ca3dda1e1dcbcfbcd4928",
+ "main": "66991dcdab6dddff5e3314cda65e05d1bcf610e2",
+ "method": "One process per test file, clean worktrees, no model, GPU or production access. junit_sha256 is the digest of the sorted list of report names and their digests.",
+ "full_suite": {
+  "passed": 8640,
+  "skipped": 757,
+  "failed": 197,
+  "errors": 372,
+  "junit_sha256": "257aefebca1ef83505b2ca73309b558af2ec4e19dde9dc3af7df2f301fda38e4",
+  "also_fail_on_main": 568,
+  "fail_only_here": [
+   {
+    "test": "test_da014_provider_recovery::test_native_terminal_recovers_only_fabro_until_lease_reconciliation",
+    "passes_when_its_file_runs_alone": true
+   }
+  ]
+ },
+ "full_suite_on_main": {
+  "passed": 6901,
+  "skipped": 681,
+  "failed": 222,
+  "errors": 372,
+  "junit_sha256": "bb5faa6d60d9e3a4e0c424ac7503704321ed13d6fc4f095b4db8b4b09237bbfe"
+ },
+ "tests_of_main_on_this_code": {
+  "passed": 6875,
+  "skipped": 681,
+  "failed": 234,
+  "errors": 372,
+  "junit_sha256": "afaaa391ad6282186410488f13e971940b51f2272d702730b51243689266411f",
+  "fail_only_here": [
+   {
+    "test": "test_capa197_inspector_native_measurement::test_gateway_reserves_the_inspector_request_with_its_native_count",
+    "reason": "failure AttributeError: 'object' object has no attribute 'tx'",
+    "passes_when_its_file_runs_alone": false
+   },
+   {
+    "test": "test_capa237_pre_native_refusal_evidence::test_a_pre_native_resume_refusal_is_recorded",
+    "reason": "failure TypeError: cli.<locals>.<lambda>() got an unexpected keyword argument 'native_cli'",
+    "passes_when_its_file_runs_alone": false
+   },
+   {
+    "test": "test_capa237_pre_native_refusal_evidence::test_a_successful_launch_records_no_refusal",
+    "reason": "failure TypeError: cli.<locals>.<lambda>() got an unexpected keyword argument 'native_cli'",
+    "passes_when_its_file_runs_alone": false
+   },
+   {
+    "test": "test_da014_role_reasoning::test_durable_binding_role_is_applied_before_reservation_and_measurement",
+    "reason": "failure AttributeError: 'object' object has no attribute 'tx'",
+    "passes_when_its_file_runs_alone": false
+   },
+   {
+    "test": "test_line_maintenance_coordinator::test_maintainer_admission_pins_explicit_role_inputs_without_inventing_competence",
+    "reason": "failure forge_factory.afo.durable.Refused: AUTH_ID_MISMATCH:",
+    "passes_when_its_file_runs_alone": false
+   },
+   {
+    "test": "test_line_recovery_control::test_explicit_signed_config_is_source_profile_policy_and_finite_mission_bound",
+    "reason": "failure forge_factory.afo.durable.Refused: AUTH_ID_MISMATCH:",
+    "passes_when_its_file_runs_alone": false
+   },
+   {
+    "test": "test_line_recovery_control::test_separate_controller_checkout_cannot_replace_executing_worker_source",
+    "reason": "failure forge_factory.afo.durable.Refused: AUTH_ID_MISMATCH:",
+    "passes_when_its_file_runs_alone": false
+   },
+   {
+    "test": "test_line_recovery_control::test_signed_finite_config_cannot_infer_role_qualification_or_accept_invalid_limits",
+    "reason": "failure forge_factory.afo.durable.Refused: AUTH_ID_MISMATCH:",
+    "passes_when_its_file_runs_alone": false
+   },
+   {
+    "test": "test_line_recovery_coordination::test_explicit_signed_config_is_source_profile_policy_and_finite_mission_bound",
+    "reason": "failure forge_factory.afo.durable.Refused: AUTH_ID_MISMATCH:",
+    "passes_when_its_file_runs_alone": false
+   },
+   {
+    "test": "test_line_recovery_coordination::test_signed_finite_config_cannot_infer_role_qualification_or_reset_mission",
+    "reason": "failure forge_factory.afo.durable.Refused: AUTH_ID_MISMATCH:",
+    "passes_when_its_file_runs_alone": false
+   },
+   {
+    "test": "test_line_stack_lifecycle::test_native_terminal_retains_unknown_startup_capacity_until_exact_provider_quiet[True]",
+    "reason": "failure forge_factory.afo.durable.Refused: PROVIDER_PROCESS_OBSERVATION_UNAVAILABLE:ProcessLookupError",
+    "passes_when_its_file_runs_alone": true
+   },
+   {
+    "test": "test_lrtx_native_request_measurement::test_changed_provider_during_measurement_refuses_before_reservation",
+    "reason": "failure AttributeError: 'object' object has no attribute 'tx'",
+    "passes_when_its_file_runs_alone": false
+   },
+   {
+    "test": "test_lrtx_native_request_measurement::test_durable_capability_refusal_is_not_reported_as_a_rate_limit",
+    "reason": "failure AttributeError: 'object' object has no attribute 'tx'",
+    "passes_when_its_file_runs_alone": false
+   },
+   {
+    "test": "test_lrtx_native_request_measurement::test_gateway_measures_effective_role_body_before_reservation_with_no_generation",
+    "reason": "failure AttributeError: 'object' object has no attribute 'tx'",
+    "passes_when_its_file_runs_alone": false
+   },
+   {
+    "test": "test_lrtx_stack_lock::test_stack_lock_refuses_a_raced_start_and_stop",
+    "reason": "failure KeyError: 'profile'",
+    "passes_when_its_file_runs_alone": false
+   },
+   {
+    "test": "test_owner_development_allowance::test_managed_serve_is_a_no_op_only_for_the_served_model[model-a-True]",
+    "reason": "failure KeyError: 'profile'",
+    "passes_when_its_file_runs_alone": false
+   },
+   {
+    "test": "test_owner_development_allowance::test_managed_serve_is_a_no_op_only_for_the_served_model[model-b-False]",
+    "reason": "failure KeyError: 'profile'",
+    "passes_when_its_file_runs_alone": false
+   },
+   {
+    "test": "test_owner_development_view::test_actual_fake_socket_inode_refuses_in_private_pid",
+    "reason": "failure forge_factory.afo.durable.Refused: PROVIDER_PROCESS_OBSERVATION_UNAVAILABLE:ProcessLookupError",
+    "passes_when_its_file_runs_alone": true
+   }
+  ],
+  "left_out": [
+   "test_cre_d4_promotion.py"
+  ]
+ },
+ "signed_tests_with_accepted_archive": {
+  "passed": 560,
+  "skipped": 0,
+  "failed": 0,
+  "errors": 0,
+  "junit_sha256": "0e9b6bae1d0588f885103aebf3f30b668ac4f3782a123ba8a88f50e48b14856e",
+  "by_file": {
+   "test_afo_private_fabro_dispatch": 216,
+   "test_afo_private_prepared_launch": 104,
+   "test_afo_private_stop": 58,
+   "test_grouped_native_admission": 2,
+   "test_grouped_native_source": 5,
+   "test_line_product_context": 12,
+   "test_native_experiment_accounting": 87,
+   "test_native_experiment_visit": 62,
+   "test_swe3_prepare_without_git": 14
+  }
+ }
+}

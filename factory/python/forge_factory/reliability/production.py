@@ -43,8 +43,11 @@ def guarded(op_class: str, key: str, fn: Callable[[str], Any]) -> dict:
     """Run a production side effect through the journal. Returns {executed, status, receipt, mode}."""
     from . import events as E
     from .policy import load
-    from .recovery import SideEffectJournal
+    from .recovery import _PRIVATE_LAUNCH_PREFIX, SideEffectJournal
     from .store import CREStore
+
+    if key.startswith(_PRIVATE_LAUNCH_PREFIX):
+        raise JournalRefused("PRIVATE_LAUNCH_BINDING_REQUIRED", key)
 
     try:
         pol = load()

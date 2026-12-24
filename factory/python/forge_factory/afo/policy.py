@@ -40,6 +40,7 @@ class Effective:
     policy: dict | None
     issues: list[str] = field(default_factory=list)
     authorization_id: str | None = None
+    auth_code: str | None = None
 
     def get(self, dotted: str, default=None):
         cur = self.policy or {}
@@ -83,6 +84,21 @@ def record(decision: dict) -> None:
         pass
 
 
+# ADR-DA-028 mode-only gates: a waived PILOT opens nothing that is not bound to an order grant.
+WAIVER_FALSE_FLAGS = ("engineering.enable_recovery_planner", "maintenance.enable_factory_maintainer",
+                      "maintenance.allow_proposal_pr", "engineering.allow_scoped_product_draft_rework")
+NOTIFICATION_KEYS = frozenset({"dedupe_window_seconds", "minimum_local_audit"})
+
+
+def waiver_conflicts(pol: dict) -> list[str]:
+    """Flags that must be present and false under an owner waiver, in order; an extra notifications key counts too."""
+    probe = Effective("PILOT", "PILOT", None, pol)
+    held = [flag for flag in WAIVER_FALSE_FLAGS if probe.get(flag) is not False]
+    if set(pol.get("notifications") or {}) - NOTIFICATION_KEYS:
+        held.append("notifications.adapters")
+    return held
+
+
 def load(path: Path | None = None, *, auth_base: Path | None = None, allowed_signers: Path | None = None,
          now=None, log: bool = False) -> Effective:
     from . import authz
@@ -119,9 +135,13 @@ def load(path: Path | None = None, *, auth_base: Path | None = None, allowed_sig
             if allowed_signers is not None:
                 kw["allowed_signers"] = allowed_signers
             d = authz.find(req, sha, ref=pol.get("authorization_ref"), now=now, **kw)
-            eff = Effective(req, req, sha, pol, [], d.authorization_id) if d.allow else \
-                Effective("OBSERVE_ONLY", req, sha, pol, [f"MODE_{req}_NOT_AUTHORIZED:{d.code}:{d.reason}"[:300]])
+            if d.allow and d.code == authz.WAIVER_OK and (held := waiver_conflicts(pol)):
+                d = authz.AuthDecision(False, "OWNER_WAIVER_FORBIDS", ",".join(held), d.authorization_id)
+            eff = Effective(req, req, sha, pol, [], d.authorization_id, d.code) if d.allow else \
+                Effective("OBSERVE_ONLY", req, sha, pol, [f"MODE_{req}_NOT_AUTHORIZED:{d.code}:{d.reason}"[:300]],
+                          auth_code=d.code)
     if log:
         record({"kind": "policy_evaluation", "mode": eff.mode, "requested_mode": eff.requested_mode,
-                "policy_sha256": eff.sha256, "authorization_id": eff.authorization_id, "issues": eff.issues[:10]})
+                "policy_sha256": eff.sha256, "authorization_id": eff.authorization_id, "auth_code": eff.auth_code,
+                "issues": eff.issues[:10]})
     return eff

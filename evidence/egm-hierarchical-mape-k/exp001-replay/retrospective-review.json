@@ -1,0 +1,63 @@
+{
+  "schema": "forge-c/exp001-retrospective-design-review/1",
+  "approval_ref": "owner-conversation-20261220-exp001-retrospective",
+  "owner_decision": "Approved retrospective matched comparison of frozen historical captures, fixed variant before new acquisition, timing limitation disclosed, subject to independent review.",
+  "protocol_sha256": "c6413eee54b22e8d53d033c42982b182b876760c5e6398e85a570fa15c90ee66",
+  "review": {
+    "method": "Official EGM, codebase-details persona, genuinely fresh-context bounded Goldfish review",
+    "rounds": [
+      {
+        "round": 1,
+        "candidate_sha256": "b50ab104e3369b41958c1fd682be001b91d759bf6d3f7098b990f3ac0a785fcf",
+        "decision": "REVISE",
+        "findings": [
+          "Exact native state and full order IDs",
+          "Registration and provenance schemas and failure paths",
+          "Preserve M0 cap formula, eligibility and Stage A extension",
+          "Preserve nonce projection, capture identity and disclose unknown capture completeness"
+        ]
+      },
+      {
+        "round": 2,
+        "decision": "ACCEPT",
+        "resolved": [
+          "Native order and terminal state/cutoff fixed",
+          "Pinned immutable registration and mode, actual Git timestamps, refusal and attempt/manifest provenance",
+          "Original M0 derivation and sealed extension maintained",
+          "Original population projection, per-order provenance, capture identity and unknown coverage disclosure"
+        ],
+        "scope": "Design only"
+      }
+    ]
+  },
+  "implementation": "NOT_RUN",
+  "experiment": "NOT_RUN",
+  "approved_cohort": {
+    "orders": [
+      "WO-F014-SWE3-TIMM-20261211-24",
+      "WO-F014-SWE3-TIMM-20261211-25"
+    ],
+    "cutoffs": {
+      "WO-F014-SWE3-TIMM-20261211-24": {
+        "state": "BLOCKED",
+        "at": "2026-12-19T20:28:03.410510Z"
+      },
+      "WO-F014-SWE3-TIMM-20261211-25": {
+        "state": "BLOCKED",
+        "at": "2026-12-20T02:54:36.340441Z"
+      }
+    },
+    "revisions": {
+      "WO-F014-SWE3-TIMM-20261211-24": {
+        "rp": "f0fceba58a3ad9e766b6d14914fc411731dfd073",
+        "rv": "1282fd821507e06c62192fe5acf1450101d5bf41"
+      },
+      "WO-F014-SWE3-TIMM-20261211-25": {
+        "rp": "39445daec1ca875038fd3932018000a4faf79c94",
+        "rv": "cc30d0da392ed5acb210df0f223415e85a205c49"
+      }
+    },
+    "variant_record_sha256": "efeb643674bc02bdd2387ba1c37bdeeedce25f2106ea04a7bcf738ba55f1bc25",
+    "appendix_sha256": "73a5660c6a3e8dfbc8341ed996ce117665387f7cea8cf938a92d75bdd6420834"
+  }
+}

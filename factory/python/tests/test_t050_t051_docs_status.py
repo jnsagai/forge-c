@@ -39,13 +39,14 @@ def test_t050_clean_bootstrap_reproduces_demo_and_fault_injections(tmp_path):
 
 
 def test_t051_status_report_no_unexplained_p0_gap():
-    r = subprocess.run([sys.executable, "-m", "forge_factory.report"], cwd=REPO_ROOT, capture_output=True, text=True,
-                       timeout=300)
-    assert r.returncode == 0
-    rep = json.loads((REPO_ROOT / "evidence/v0.4/implementation-status.json").read_text())
+    from forge_factory import report
+
+    # Build the report in memory: `python -m forge_factory.report` rewrites two tracked files, which made the
+    # checkout dirty for every revision-bound test that ran after this one.
+    rep = json.loads(report.pretty_json(report.build()))
     assert rep["p0_gaps"] == []
     assert all(row["status"] == "COVERED" for row in rep["fr_matrix"] if row["priority"] == "P0")
-    md = (REPO_ROOT / "docs/IMPLEMENTATION-STATUS-v0.4.md").read_text()
+    md = report.markdown(rep)
     assert "READY_FOR_OFFLINE_REVIEW or BLOCKED only" in md and "ASIL_B_APPROVED" not in md
     for t in rep["tasks_002"] + rep["tasks_003"]:
         assert t["status"] in ("PASS", "FAIL", "NOT_RUN")

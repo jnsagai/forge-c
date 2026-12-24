@@ -1,0 +1,116 @@
+{
+  "as_found": {
+    "counts": {
+      "allowed": 5,
+      "bases": 957,
+      "loaded": 132,
+      "unit_files": 156,
+      "units": 158,
+      "would_be_allowed_once_created": 0
+    },
+    "failures": [
+      {
+        "exists": true,
+        "path": "/mnt/data/forge-c-egm-qualification-20261218/pr60-main/factory/python",
+        "production": false,
+        "realpath": "/mnt/data/forge-c-egm-qualification-20261218/pr60-main/factory/python",
+        "source": "exec:0",
+        "unit": "forge-swe3-preflight-114a2bd9596ca4c4d7c5032ac400c3ad3cbef8941d7f0e7bf25fdcb6da2843be-1.service",
+        "waiver_base_allowed": true,
+        "would_be_allowed_once_created": false
+      },
+      {
+        "exists": true,
+        "path": "/mnt/data/forge-c-egm-qualification-20261218/pr60-main/tools",
+        "production": false,
+        "realpath": "/mnt/data/forge-c-egm-qualification-20261218/pr60-main/tools",
+        "source": "exec:1",
+        "unit": "forge-swe3-preflight-114a2bd9596ca4c4d7c5032ac400c3ad3cbef8941d7f0e7bf25fdcb6da2843be-1.service",
+        "waiver_base_allowed": true,
+        "would_be_allowed_once_created": false
+      },
+      {
+        "exists": true,
+        "path": "/mnt/data/forge-c-egm-qualification-20261218/scratch/mode0700-tests/pr60main-33af4bd8-20261219T100425Z/test_busy_native_fence_and_new0/private-replay/forge-het-managed-11111111111111111111111111111111/preflight",
+        "production": false,
+        "realpath": "/mnt/data/forge-c-egm-qualification-20261218/scratch/mode0700-tests/pr60main-33af4bd8-20261219T100425Z/test_busy_native_fence_and_new0/private-replay/forge-het-managed-11111111111111111111111111111111/preflight",
+        "source": "exec:2",
+        "unit": "forge-swe3-preflight-114a2bd9596ca4c4d7c5032ac400c3ad3cbef8941d7f0e7bf25fdcb6da2843be-1.service",
+        "waiver_base_allowed": true,
+        "would_be_allowed_once_created": false
+      },
+      {
+        "exists": true,
+        "path": "/mnt/data/forge-c-egm-qualification-20261218/scratch/mode0700-tests/pr60main-33af4bd8-20261219T100425Z/test_busy_native_fence_and_new0/private-replay/orders/COHORT-REPLAY/detailed-design",
+        "production": false,
+        "realpath": "/mnt/data/forge-c-egm-qualification-20261218/scratch/mode0700-tests/pr60main-33af4bd8-20261219T100425Z/test_busy_native_fence_and_new0/private-replay/orders/COHORT-REPLAY/detailed-design",
+        "source": "exec:3",
+        "unit": "forge-swe3-preflight-114a2bd9596ca4c4d7c5032ac400c3ad3cbef8941d7f0e7bf25fdcb6da2843be-1.service",
+        "waiver_base_allowed": true,
+        "would_be_allowed_once_created": false
+      },
+      {
+        "exists": true,
+        "path": "/mnt/data/forge-c-egm-qualification-20261218/scratch/toolchains/qualification-venv312/bin/python",
+        "production": false,
+        "realpath": "/mnt/data/forge-c-egm-qualification-20261218/scratch/toolchains/qualification-python/cpython-3.12.14-linux-x86_64-gnu/bin/python3.12",
+        "source": "exec:4",
+        "unit": "forge-swe3-preflight-114a2bd9596ca4c4d7c5032ac400c3ad3cbef8941d7f0e7bf25fdcb6da2843be-1.service",
+        "waiver_base_allowed": true,
+        "would_be_allowed_once_created": false
+      },
+      {
+        "names_waiver_root": [
+          "/mnt/data/forge-c-egm-qualification-20261218"
+        ],
+        "unit": "forge-swe3-preflight-114a2bd9596ca4c4d7c5032ac400c3ad3cbef8941d7f0e7bf25fdcb6da2843be-1.service"
+      }
+    ],
+    "full_report_sha256": "4f85989afb8306afc0fa7b5222b54b483c804d94569637b55304f907e2a903b4",
+    "qualification_units": [],
+    "result": "FAIL",
+    "schema": "forge-c/w0-auth-base-check/2",
+    "waiver_roots": [
+      {
+        "exists": true,
+        "private": true,
+        "root": "/mnt/data/forge-c-cpu-qualification"
+      },
+      {
+        "exists": true,
+        "private": true,
+        "root": "/mnt/data/forge-c-egm-qualification-20261218"
+      }
+    ]
+  },
+  "note": "The one unit flagged as found is a transient unit left by the PR #60 test run of 2026-12-19 (fixture paths under the qualification base's scratch/mode0700-tests); every path it names is a test fixture. Named as a qualification unit, P0 passes. The unit names and the details of each root are not published. The counts and the digest of the full report remain.",
+  "with_the_test_unit_named_qualification": {
+    "counts": {
+      "allowed": 5,
+      "bases": 957,
+      "loaded": 132,
+      "unit_files": 156,
+      "units": 158,
+      "would_be_allowed_once_created": 0
+    },
+    "failures": [],
+    "full_report_sha256": "2e6f37a6ed69fb19da7f9b749e4b31a81cd98a6b7646ce9427aac0db3b633c3a",
+    "qualification_units": [
+      "forge-swe3-preflight-114a2bd9596ca4c4d7c5032ac400c3ad3cbef8941d7f0e7bf25fdcb6da2843be-1.service"
+    ],
+    "result": "PASS",
+    "schema": "forge-c/w0-auth-base-check/2",
+    "waiver_roots": [
+      {
+        "exists": true,
+        "private": true,
+        "root": "/mnt/data/forge-c-cpu-qualification"
+      },
+      {
+        "exists": true,
+        "private": true,
+        "root": "/mnt/data/forge-c-egm-qualification-20261218"
+      }
+    ]
+  }
+}

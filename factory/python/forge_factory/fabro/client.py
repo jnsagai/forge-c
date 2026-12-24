@@ -2,6 +2,7 @@
 
 Only endpoints observed on the installed server are used:
   GET /health, GET /api/v1/system/info, GET /api/v1/runs, GET /api/v1/runs/{id},
+  GET /api/v1/runs/{id}/graph/source,
   GET /api/v1/runs/{id}/events?since_seq&limit (ordered, seq-numbered),
   GET /api/v1/runs/{id}/usage, POST /api/v1/runs/{id}/cancel.
 No undocumented DB access, no UI scraping.
@@ -57,10 +58,11 @@ class RunInventory:
     def fresh(self, max_age_s: float = 1.0) -> bool:
         try:
             boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+            namespace = os.readlink("/proc/self/ns/net")
             age = time.monotonic() - self.observed_monotonic
             boot_age = time.clock_gettime(time.CLOCK_BOOTTIME) - self.observed_boottime
             return (self.complete and boot == self.boot_identity
-                    and os.readlink("/proc/self/ns/net") == self.network_namespace
+                    and namespace == self.network_namespace
                     and 0 <= age <= max_age_s and 0 <= boot_age <= max_age_s)
         except (OSError, TypeError, ValueError):
             return False
@@ -89,6 +91,7 @@ class FabroClient:
         token: str | None = None,
         timeout: float = 5.0,
         transport: httpx.BaseTransport | None = None,
+        *, trust_env: bool = True,
     ):
         url = (base_url or os.environ.get("FORGE_FABRO_URL") or DEFAULT_URL).rstrip("/")
         if url.endswith("/api/v1"):
@@ -105,7 +108,7 @@ class FabroClient:
         ).encode()).hexdigest()
         headers = {"Authorization": f"Bearer {token}"} if token else {}
         self._inventory_transport = transport
-        self._http = httpx.Client(base_url=url, headers=headers, timeout=timeout, transport=transport)
+        self._http = httpx.Client(base_url=url, headers=headers, timeout=timeout, transport=transport, trust_env=trust_env)
 
     def close(self):
         self._http.close()
@@ -135,12 +138,48 @@ class FabroClient:
     def system_info(self) -> dict:
         return self._get("/api/v1/system/info")
 
+    def bounded_get(self, path: str, *, timeout_s: float, max_bytes: int) -> bytes:
+        """Read exact response bytes from the selected Fabro without proxies or redirects."""
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            pass
+        else:
+            raise FabroUnavailable("BOUNDED_GET_SYNC_IN_ASYNC_CONTEXT")
+        if (not path.startswith("/api/v1/") or type(timeout_s) not in (int, float) or not 0 < timeout_s <= 10
+                or type(max_bytes) is not int or not 0 < max_bytes <= 512 * 1024):
+            raise FabroUnavailable("BOUNDED_GET_LIMIT_INVALID")
+        if self._inventory_transport is not None and not isinstance(self._inventory_transport, httpx.AsyncBaseTransport):
+            raise FabroUnavailable("BOUNDED_GET_ASYNC_TRANSPORT_UNSUPPORTED")
+
+        async def read():
+            async with asyncio.timeout(timeout_s), httpx.AsyncClient(
+                base_url=self._http.base_url, headers={**self._http.headers, "accept-encoding": "identity"},
+                timeout=timeout_s, transport=self._inventory_transport, trust_env=False, follow_redirects=False,
+            ) as transport, transport.stream("GET", path) as response:
+                if response.status_code != 200 or response.headers.get("content-encoding", "identity").lower() != "identity":
+                    raise FabroUnavailable("BOUNDED_GET_RESPONSE_REFUSED")
+                content = bytearray()
+                async for block in response.aiter_raw(chunk_size=65536):
+                    if len(content) + len(block) > max_bytes:
+                        raise FabroUnavailable("BOUNDED_GET_BODY_LIMIT")
+                    content.extend(block)
+                return bytes(content)
+
+        try:
+            return asyncio.run(read())
+        except TimeoutError:
+            raise FabroUnavailable("BOUNDED_GET_TIMEOUT") from None
+        except httpx.HTTPError:
+            raise FabroUnavailable("BOUNDED_GET_TRANSPORT_UNAVAILABLE") from None
+
     def list_runs(self, limit: int = 50, status: str | None = None) -> list[dict]:
         return self._get("/api/v1/runs", **{"page[limit]": limit, "status": status}).get("data", [])
 
     def run_inventory(self, *, statuses: tuple[str, ...] | None = None, include_archived: bool = True,
                       page_size: int = 100, max_pages: int = 64, max_runs: int = 6400,
-                      timeout_s: float = 5.0, max_bytes: int = 16 * 1024 * 1024) -> RunInventory:
+                      timeout_s: float = 5.0, max_bytes: int = 16 * 1024 * 1024,
+                      require_unique_fields: bool = False) -> RunInventory:
         """Synchronous complete inventory with a cancellable total network deadline.
 
         This new API is intentionally refused within an existing event loop;
@@ -168,7 +207,7 @@ class FabroClient:
                                          trust_env=False) as transport:
                 return await self._run_inventory(statuses=statuses, include_archived=include_archived,
                     page_size=page_size, max_pages=max_pages, max_runs=max_runs, timeout_s=timeout_s,
-                    max_bytes=max_bytes, _http=transport, _started=started)
+                    max_bytes=max_bytes, require_unique_fields=require_unique_fields, _http=transport, _started=started)
 
         async def bounded():
             left = timeout_s - max(time.monotonic() - started[0],
@@ -184,7 +223,8 @@ class FabroClient:
 
     async def _run_inventory(self, *, statuses: tuple[str, ...] | None = None, include_archived: bool = True,
                       page_size: int = 100, max_pages: int = 64, max_runs: int = 6400,
-                      timeout_s: float = 5.0, max_bytes: int = 16 * 1024 * 1024, _http=None, _started=None) -> RunInventory:
+                      timeout_s: float = 5.0, max_bytes: int = 16 * 1024 * 1024,
+                      require_unique_fields: bool = False, _http=None, _started=None) -> RunInventory:
         """Two agreeing complete passes over the pinned 0.362 pagination API.
 
         `total` is optional in that API; `has_more` is mandatory. A bound,
@@ -197,7 +237,7 @@ class FabroClient:
                 or not 1 <= max_pages <= 64 or type(max_runs) is not int or not 1 <= max_runs <= 6400
                 or type(timeout_s) not in (int, float) or not 0 < timeout_s <= 10
                 or type(max_bytes) is not int or not 1024 <= max_bytes <= 16 * 1024 * 1024
-                or type(include_archived) is not bool or statuses is not None and
+                or type(include_archived) is not bool or type(require_unique_fields) is not bool or statuses is not None and
                 (not isinstance(statuses, tuple) or not statuses
                  or any(type(s) is not str or s not in columns for s in statuses)
                  or len(set(statuses)) != len(statuses))):
@@ -254,7 +294,12 @@ class FabroClient:
                         raw.extend(chunk)
                         retained_bytes += len(chunk)
                     remaining()
-                    value = json.loads(raw, parse_constant=lambda _s: (_ for _ in ()).throw(ValueError("NONFINITE_JSON")))
+                    if require_unique_fields:
+                        from ..afo.durable import strict_json
+
+                        value = strict_json(raw.decode("utf-8"), len(raw))
+                    else:
+                        value = json.loads(raw, parse_constant=lambda _s: (_ for _ in ()).throw(ValueError("NONFINITE_JSON")))
             except httpx.ConnectError as exc:
                 # Preserve the old absent-server path only for a kernel-proven
                 # refusal before any response, never timeout/DNS/partial data.
@@ -363,6 +408,36 @@ class FabroClient:
             return self._http.post(f"/api/v1/runs/{run_id}/cancel").status_code
         except httpx.HTTPError as exc:
             raise FabroUnavailable(type(exc).__name__) from exc
+
+    def bounded_cancel(self, run_id: str, *, timeout_s: float) -> int:
+        """Return the cancellation HTTP status within one total transport deadline."""
+        from .private_observation import RUN_ID
+
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            pass
+        else:
+            raise FabroUnavailable("BOUNDED_CANCEL_SYNC_IN_ASYNC_CONTEXT")
+        if (not isinstance(run_id, str) or not RUN_ID.fullmatch(run_id)
+                or type(timeout_s) not in (int, float) or not 0 < timeout_s <= 6):
+            raise FabroUnavailable("BOUNDED_CANCEL_ARGUMENT_INVALID")
+        if self._inventory_transport is not None and not isinstance(self._inventory_transport, httpx.AsyncBaseTransport):
+            raise FabroUnavailable("BOUNDED_CANCEL_ASYNC_TRANSPORT_UNSUPPORTED")
+
+        async def send():
+            async with asyncio.timeout(timeout_s), httpx.AsyncClient(
+                base_url=self._http.base_url, headers=self._http.headers, timeout=timeout_s,
+                transport=self._inventory_transport, trust_env=False, follow_redirects=False,
+            ) as transport, transport.stream("POST", f"/api/v1/runs/{run_id}/cancel") as response:
+                return response.status_code
+
+        try:
+            return asyncio.run(send())
+        except TimeoutError:
+            raise FabroUnavailable("BOUNDED_CANCEL_TIMEOUT") from None
+        except httpx.HTTPError:
+            raise FabroUnavailable("BOUNDED_CANCEL_TRANSPORT_UNAVAILABLE") from None
 
 
 def client_for_workspace(ws: Path, timeout: float = 5.0) -> FabroClient:

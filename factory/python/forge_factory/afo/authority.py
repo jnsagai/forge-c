@@ -29,6 +29,7 @@ class Decision:
     action: str
     afo_mode: str
     cre_mode: str | None = None
+    auth_code: str | None = None
 
 
 def cre_mode() -> str:
@@ -48,7 +49,7 @@ def decide(action: str, request: dict | None = None, *, afo=None, cre=None, log:
     d = _decide(action, request or {}, afo, cre, authz)
     if log:
         record({"kind": "authority", "action": action, "allow": d.allow, "code": d.code, "afo_mode": d.afo_mode,
-                "cre_mode": d.cre_mode, "authorization_id": afo.authorization_id})
+                "cre_mode": d.cre_mode, "authorization_id": afo.authorization_id, "auth_code": d.auth_code})
     return d
 
 
@@ -78,8 +79,8 @@ def _decide(action: str, request: dict, afo, cre, authz) -> Decision:
         cm = getattr(cp, "mode", "UNAVAILABLE")
         if cp is None or not cp.automatic_action_allowed(action):
             return Decision(False, "CRE_NOT_AUTHORIZED", action, m, cm)
-        return Decision(True, "ALLOWED_AFO_AND_CRE", action, m, cm)
-    return Decision(True, "ALLOWED", action, m)
+        return Decision(True, "ALLOWED_AFO_AND_CRE", action, m, cm, a.code)
+    return Decision(True, "ALLOWED", action, m, auth_code=a.code)
 
 
 def _cre_policy():

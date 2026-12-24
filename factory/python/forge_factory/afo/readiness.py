@@ -26,8 +26,8 @@ def assess(status: dict | None = None, *, soaks: list[dict] | None = None, pilot
     if pilot_authorized is None:
         from . import authz
 
-        pilot_authorized = bool(eff.authorization_id) and authz.find("PILOT", eff.sha256 or "", ref=eff.authorization_id
-                                                                     ).allow if eff.authorization_id else False
+        d = authz.find("PILOT", eff.sha256 or "", ref=eff.authorization_id) if eff.authorization_id else None
+        pilot_authorized = bool(d and d.allow and d.code == "AUTH_OK")  # ADR-DA-028: a waiver is not a signature
     soaks = soaks or []
     best = {h: any(s["status"] == "DEMONSTRATED" and s["target_hours"] >= h for s in soaks) for h in (24, 72, 168)}
     levels, prev_ok = {}, True
