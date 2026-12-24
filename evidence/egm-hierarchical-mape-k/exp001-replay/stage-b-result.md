@@ -50,9 +50,11 @@ replies. No retry, no unknown, no truncated reply, and the ledger is complete.
 | `result/stage-a.json` | `95cdbbc9f46cb3ca8f15f999bf94f3168ae6f9d45ea8ab8cf75b1d32f44c8706` |
 
 - The interval was recomputed from the 32 token counts with a separate short script. It matches the stored result.
-- The driver recorded stage B as `COMPLETE` at 22:50:02 UTC and the result stage at 22:51:45 UTC. Afterwards systemd ended two
-  waiting helper processes of each unit after its stop timeout, so both units show `timeout`. The records were already written.
-- Phase 1 ran from 2026-12-23 07:33 to 2026-12-24 22:50 UTC. The registered pacing rule
-  pauses the replay while no production order is running, so this is not pure computing time.
+- The driver recorded stage B as `COMPLETE` at 22:50:02 UTC and the result stage at 22:51:45 UTC. Afterwards systemd killed four
+  waiting helper processes of each unit after its stop timeout, so the journal records `timeout` for both units. The records
+  were already written.
+- The four Author replies of cases 1 and 2 were sent before the amendment, from 2026-12-22 23:33 to 2026-12-23 05:26 UTC, and
+  count among the 16 cases. The other 28 followed under the second driver, from 2026-12-23 07:33 to 2026-12-24 22:50 UTC. The
+  registered pacing rule pauses the replay while no production order is running, so this is not pure computing time.
 
 [stage-b-result-summary.json](stage-b-result-summary.json) holds the token counts per case. The replies stay in the private root.
